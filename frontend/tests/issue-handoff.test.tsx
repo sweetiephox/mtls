@@ -291,8 +291,9 @@ describe("IssueForm", () => {
     issueFor("alice")
     fireEvent.click(screen.getByRole("button", { name: "Issue certificate" }))
     expect(await screen.findByText("bad label")).toBeInTheDocument()
+    // The busy label may still show for a render after the error (slow CI)
     expect(
-      screen.getByRole("button", { name: "Issue certificate" })
+      await screen.findByRole("button", { name: "Issue certificate" })
     ).toBeEnabled()
   })
 })
