@@ -92,4 +92,7 @@ expect "group change is live"            "ops 200"                   "$(req ops.
 sleep 2.5
 expect "revocation is live"              " 403"                      "$(req app.localhost / alice)"
 expect "revoked cert loses the panel"    " 403"                      "$(req panel.localhost /api/me alice)"
+# this Caddyfile leaves HTTP/3 on (Caddy's default): the plugin must say to turn it off
+grep -q "serves HTTP/3" caddy.log || fail "no HTTP/3 warning in the Caddy log"
+echo "ok   HTTP/3 warning logged"
 echo "all e2e checks passed"

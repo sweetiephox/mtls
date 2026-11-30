@@ -3,9 +3,10 @@
 # Setup (once, as root):
 #   useradd --system --home-dir /var/lib/mtls --shell /usr/sbin/nologin mtls
 #   install -d -o mtls -g mtls -m 0700 /var/lib/mtls
-#   sudo -u mtls mtls init -data /var/lib/mtls            # asks for the CA passphrase
+#   sudo -u mtls mtls init -data /var/lib/mtls            # asks for the CA passphrase; always run mtls as mtls, never root
 #   install -d -m 0700 /etc/mtls
-#   systemd-ask-password -n "CA passphrase:" | systemd-creds encrypt --name=mtls-passphrase - /etc/mtls/passphrase.cred
+#   read -rs -p "CA passphrase: " P; echo; printf %s "$P" | systemd-creds encrypt --name=mtls-passphrase - /etc/mtls/passphrase.cred; unset P
+#   chmod 0600 /etc/mtls/passphrase.cred    # must exist, or the unit fails with 243/CREDENTIALS
 #   install -m 0644 deploy/mtls.service /etc/systemd/system/ && systemctl daemon-reload
 #   systemctl enable --now mtls
 #

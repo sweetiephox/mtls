@@ -35,12 +35,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+	"github.com/caddyserver/caddy/v2/modules/caddytls"
 	"go.uber.org/zap"
 )
 
@@ -75,6 +78,8 @@ type App struct {
 	// keeps the last list until the feed recovers.
 	MaxStale caddy.Duration `json:"max_stale,omitempty"`
 
+	ctx       caddy.Context
+	used      atomic.Bool // a site's TLS policy trusts the mtls CA (CAPool)
 	base      *url.URL
 	transport *http.Transport
 	token     string
@@ -125,6 +130,7 @@ var (
 
 // Provision sets up the client and loads the CA and the last known access list.
 func (a *App) Provision(ctx caddy.Context) error {
+	a.ctx = ctx
 	a.log = ctx.Logger()
 	if a.Server == "" {
 		return errors.New("mtls: `server` is required")
@@ -210,7 +216,48 @@ func (a *App) Start() error {
 	a.cancel = cancel
 	a.done = make(chan struct{})
 	go a.follow(ctx)
+	a.warnHTTP3()
 	return nil
+}
+
+// warnHTTP3 points out servers that ask for client certificates and also serve HTTP/3.
+// Browsers move requests after the first one onto QUIC (Alt-Svc), and client certificates
+// don't work reliably there: a page loads over TCP, then its API calls hang or fail. A
+// plugin can't change a server's protocols, so this only says how to.
+func (a *App) warnHTTP3() {
+	if !a.used.Load() {
+		return
+	}
+	v, err := a.ctx.AppIfConfigured("http")
+	if err != nil {
+		return
+	}
+	httpApp, ok := v.(*caddyhttp.App)
+	if !ok {
+		return
+	}
+	for _, name := range clientAuthH3Servers(httpApp) {
+		a.log.Warn("this server serves HTTP/3, and browsers don't reliably send client certificates over QUIC; "+
+			"turn it off with the global option `servers { protocols h1 h2 }`",
+			zap.String("server", name), zap.Strings("protocols", httpApp.Servers[name].Protocols))
+	}
+}
+
+// clientAuthH3Servers names the servers (sorted) that ask for client certificates and serve HTTP/3.
+func clientAuthH3Servers(httpApp *caddyhttp.App) []string {
+	var names []string
+	for name, srv := range httpApp.Servers {
+		if !slices.Contains(srv.Protocols, "h3") {
+			continue
+		}
+		if slices.ContainsFunc(srv.TLSConnPolicies, func(cp *caddytls.ConnectionPolicy) bool {
+			return cp.ClientAuthentication != nil && cp.ClientAuthentication.Mode != ""
+		}) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // Stop ends the follower.

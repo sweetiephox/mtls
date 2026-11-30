@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -114,7 +115,7 @@ func newFlags(name string, passphrase, jsonOut bool) *common {
 	}
 	c.fs.StringVar(&c.data, "data", def, "data directory")
 	if passphrase {
-		c.fs.StringVar(&c.passphraseFile, "passphrase-file", os.Getenv(envPassphraseFile), "file holding the CA passphrase")
+		c.fs.StringVar(&c.passphraseFile, "passphrase-file", os.Getenv(envPassphraseFile), "file holding the CA passphrase (- for stdin)")
 	}
 	if jsonOut {
 		c.fs.BoolVar(&c.json, "json", false, "print JSON")
@@ -150,6 +151,9 @@ func (c *common) open() (*store.Store, error) {
 	if _, err := os.Stat(filepath.Join(c.data, store.File)); err != nil {
 		return nil, fmt.Errorf("no mtls data in %s (run `mtls init`, or pass -data)", c.data)
 	}
+	if err := checkOwner(c.data); err != nil {
+		return nil, err
+	}
 	return store.Open(filepath.Join(c.data, store.File), false)
 }
 
@@ -169,6 +173,14 @@ func (c *common) passphrase(confirm bool) (string, error) {
 				file = filepath.Join(dir, credentialName)
 			}
 		}
+	}
+	if file == "-" {
+		// stdin: `sudo -u mtls` can't open /dev/stdin when the pipe belongs to root
+		b, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimRight(string(b), "\r\n"), nil
 	}
 	if file != "" {
 		b, err := os.ReadFile(file)
@@ -226,6 +238,9 @@ func cmdInit(args []string) error {
 	}
 	if strings.TrimSpace(*cn) == "" {
 		return errors.New("-name must not be empty")
+	}
+	if err := checkOwner(c.data); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(c.data, 0o700); err != nil {
 		return err
@@ -288,16 +303,25 @@ func cmdInit(args []string) error {
 			return err
 		}
 	}
+	me := "this user"
+	if u, err := user.Current(); err == nil {
+		me = u.Username
+	}
 	fmt.Printf(`Created the CA "%s" (valid until %s) and the user root (group sudo) in %s.
+
+Run every mtls command on it as %s (e.g. sudo -u %[4]s mtls ...): files another user
+writes there, root included, are files the server can't open.
 
 Next:
   1. Issue root's certificate and import the .p12 on your device:
-       mtls cert issue root -label laptop -data %s
-  2. Run the server (see deploy/ for a systemd unit):
-       mtls serve -data %s
-  3. Build Caddy with the plugin and give it the token from:
-       mtls caddy-token -data %s
-`, *cn, authority.Cert.NotAfter.Format(time.DateOnly), c.data, c.data, c.data, c.data)
+       mtls cert issue root -label laptop -data %[3]s
+  2. Run the server: deploy/mtls.service stores the passphrase as a systemd credential
+     (check the .cred file exists before starting it), or by hand:
+       mtls serve -data %[3]s
+  3. Build Caddy with the plugin, give it the token from
+       mtls caddy-token -data %[3]s
+     and turn off HTTP/3 (global option: servers { protocols h1 h2 }).
+`, *cn, authority.Cert.NotAfter.Format(time.DateOnly), c.data, me)
 	return nil
 }
 

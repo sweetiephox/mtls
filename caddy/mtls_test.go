@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/caddyserver/caddy/v2/caddyconfig"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+	"github.com/caddyserver/caddy/v2/modules/caddytls"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 	"go.uber.org/zap"
 )
@@ -270,5 +272,18 @@ func TestEnvToken(t *testing.T) {
 	repl := caddy.NewReplacer()
 	if got := repl.ReplaceKnown("{env.MTLS_TEST_TOKEN}", ""); got != "from-env" {
 		t.Fatalf("placeholder: %q", got)
+	}
+}
+
+func TestClientAuthH3Servers(t *testing.T) {
+	auth := caddytls.ConnectionPolicies{{ClientAuthentication: &caddytls.ClientAuthentication{Mode: "verify_if_given"}}}
+	app := &caddyhttp.App{Servers: map[string]*caddyhttp.Server{
+		"gated-h3":   {Protocols: []string{"h1", "h2", "h3"}, TLSConnPolicies: auth},
+		"gated-tcp":  {Protocols: []string{"h1", "h2"}, TLSConnPolicies: auth},
+		"public-h3":  {Protocols: []string{"h1", "h2", "h3"}, TLSConnPolicies: caddytls.ConnectionPolicies{{}}},
+		"plain-http": {Protocols: []string{"h1", "h2", "h3"}},
+	}}
+	if got := clientAuthH3Servers(app); !slices.Equal(got, []string{"gated-h3"}) {
+		t.Fatalf("got %v, want [gated-h3]", got)
 	}
 }

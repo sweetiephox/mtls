@@ -89,6 +89,11 @@ sudo -u mtls mtls init -data /var/lib/mtls -name "Example mTLS CA"
 years), encrypts the CA's private key with that passphrase, creates the user `root` in
 `sudo`, and writes the token Caddy will use.
 
+**Always run `mtls` as the user that owns the data directory** (`sudo -u mtls mtls ...`),
+never as root: the server runs as `mtls` and can't open files root left behind. The CLI
+refuses to work on a data directory, or files in it, that belong to someone else, and says
+how to give them back.
+
 **Issue your first certificate** and import the `.p12` on your laptop or phone (double-click
 on macOS, Settings › install profile on iOS, the browser's certificate settings elsewhere):
 
@@ -103,7 +108,8 @@ start unattended:
 
 ```bash
 sudo install -d -m 0700 /etc/mtls
-systemd-ask-password -n "CA passphrase:" | sudo systemd-creds encrypt --name=mtls-passphrase - /etc/mtls/passphrase.cred
+read -rs -p "CA passphrase: " P; echo; printf %s "$P" | sudo systemd-creds encrypt --name=mtls-passphrase - /etc/mtls/passphrase.cred; unset P
+sudo chmod 0600 /etc/mtls/passphrase.cred   # it must exist: without it the unit fails with status 243/CREDENTIALS
 sudo install -m 0644 deploy/mtls.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now mtls
 ```
@@ -119,6 +125,10 @@ sudo -u mtls mtls caddy-token -data /var/lib/mtls | sudo install -m 0640 -o root
 	mtls {
 		server     http://127.0.0.1:7443
 		token_file /etc/caddy/mtls.token
+	}
+	# no HTTP/3: see "Things to know"
+	servers {
+		protocols h1 h2
 	}
 }
 
@@ -181,6 +191,11 @@ Things to know:
 - The plugin sets the client-auth mode to *verify if given*, so a browser without a
   certificate gets a readable 403 instead of a handshake error. Certificates from any other
   CA fail the handshake.
+- **Turn off HTTP/3** on servers with gated sites (`servers { protocols h1 h2 }`, as above).
+  Caddy serves it by default and advertises it (`Alt-Svc`); browsers then move the requests
+  after the first one onto QUIC, where they don't reliably present client certificates: the
+  page loads, and the panel hangs on "Checking your certificate". The plugin logs a warning
+  at startup for every server that asks for client certificates and still serves HTTP/3.
 
 ### The panel
 
@@ -210,14 +225,16 @@ mtls cert list [-user alice]
 mtls cert revoke <serial>
 
 mtls audit
-mtls backup -out /root/mtls-backup-$(date +%F)   # consistent while the server runs
+mtls backup -out /var/lib/mtls-backups/$(date +%F)   # consistent while the server runs; any dir mtls can write
 mtls caddy-token
 ```
 
 Every command takes `-data DIR` (default `$MTLS_DATA`, else `/var/lib/mtls`) and the list
 commands take `-json`. Commands that need the CA key (`serve`, `cert issue`) read the
-passphrase from `-passphrase-file`, `$MTLS_PASSPHRASE_FILE`,
-`$CREDENTIALS_DIRECTORY/mtls-passphrase`, or the terminal.
+passphrase from `-passphrase-file` (`-` for stdin), `$MTLS_PASSPHRASE_FILE`,
+`$CREDENTIALS_DIRECTORY/mtls-passphrase`, or the terminal. With the systemd credential, an
+unattended `cert issue` is
+`sudo systemd-creds decrypt --name=mtls-passphrase /etc/mtls/passphrase.cred - | sudo -u mtls mtls cert issue alice -passphrase-file -`.
 
 ## Operations
 

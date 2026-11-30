@@ -66,3 +66,9 @@ npm run typecheck && npm run lint && npm test && npm run build
 `tests/` holds the kit's design-rule tests (no clickable text, no native selects, …), which
 apply to the panel's own code too, and the panel's own: the one-time credential handoff
 (`issue-handoff`) and the group editor (`groups-input`). CI runs all four checks.
+
+## Icons
+
+`app/icon.png` (64 px, rounded) and `app/apple-icon.png` (180 px) are lucide's `key-round`,
+the same icon as `kitConfig.icon`, on the yellow tile. Regenerate them after changing either:
+`node scripts/make-icons.mjs`.

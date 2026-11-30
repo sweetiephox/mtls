@@ -222,6 +222,7 @@ func (c *CAPool) Provision(ctx caddy.Context) error {
 		return err
 	}
 	c.pool = app.caPool
+	app.used.Store(true)
 	return nil
 }
 

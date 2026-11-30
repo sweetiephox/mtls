@@ -121,3 +121,33 @@ func TestIssueAndGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// `-passphrase-file -` reads stdin, as in `systemd-creds decrypt ... | sudo -u mtls mtls ...`.
+func TestPassphraseFromStdin(t *testing.T) {
+	e := newEnv(t, "data")
+	e.ok("init")
+	for stdin, want := range map[string]string{"correct horse battery\n": "", "wrong horse battery\n": "passphrase"} {
+		cmd := exec.Command(bin, "cert", "issue", "root", "-label", "stdin", "-passphrase-file", "-")
+		cmd.Dir = e.cwd
+		cmd.Env = append(os.Environ(), "MTLS_DATA="+e.data, "MTLS_PASSPHRASE_FILE=")
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		if want == "" && err != nil {
+			t.Fatalf("right passphrase on stdin: %v\n%s", err, out)
+		}
+		if want != "" && (err == nil || !strings.Contains(strings.ToLower(string(out)), want)) {
+			t.Fatalf("wrong passphrase on stdin: want a %q error, got %v\n%s", want, err, out)
+		}
+	}
+}
+
+// The data directory and its files must belong to whoever runs mtls (checkOwner): the
+// owner itself always passes, and init's next steps say to run everything as that user.
+func TestInitNamesTheOwner(t *testing.T) {
+	e := newEnv(t, "data")
+	out := e.ok("init")
+	if !strings.Contains(out, "Run every mtls command on it as") || !strings.Contains(out, "protocols h1 h2") {
+		t.Fatalf("init's next steps:\n%s", out)
+	}
+	e.ok("user", "list")
+}
