@@ -42,7 +42,7 @@ func New() (*Handler, error) {
 	}
 	h := &Handler{files: map[string]page{}}
 	err = fs.WalkDir(root, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || path.Base(p) == ".keep" {
 			return err
 		}
 		b, err := fs.ReadFile(root, p)
@@ -59,6 +59,11 @@ func New() (*Handler, error) {
 		h.files["/"+p] = pg
 		return nil
 	})
+	if _, ok := h.files["/index.html"]; !ok && err == nil {
+		// Built without `make ui`: say so instead of serving 404s.
+		body := []byte("<!doctype html><meta charset=utf-8><title>mtls</title><p>The panel was not built into this binary. Build it with <code>make build</code> (see the README).</p>\n")
+		h.files["/index.html"] = page{body: body, mime: "text/html; charset=utf-8", csp: csp(body)}
+	}
 	return h, err
 }
 
@@ -92,8 +97,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	code := http.StatusOK
 	if !ok {
 		if pg, ok = h.files["/404.html"]; !ok {
-			http.NotFound(w, r)
-			return
+			pg = h.files["/index.html"] // no export: the "not built" page
 		}
 		code = http.StatusNotFound
 	}

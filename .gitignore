@@ -3,7 +3,7 @@
 
 # The embedded panel: only the placeholder is committed (make ui / make clean)
 /internal/web/dist/*
-!/internal/web/dist/index.html
+!/internal/web/dist/.keep
 
 # Panel
 /frontend/node_modules/
