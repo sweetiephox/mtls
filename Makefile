@@ -14,8 +14,11 @@ ui:
 	find $(DIST) -mindepth 1 ! -name .keep -exec rm -rf {} +
 	cp -R $(FRONTEND)/out/. $(DIST)/
 
+# The release version, from the nearest v* tag ("v0.3.0", or "v0.3.0-2-gabc123" past it).
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || echo dev)
+
 build: ui
-	go build -o bin/mtls ./cmd/mtls
+	go build -ldflags "-X main.version=$(VERSION)" -o bin/mtls ./cmd/mtls
 
 test:
 	go test ./...

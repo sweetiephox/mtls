@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -32,7 +33,18 @@ import (
 	"github.com/sweetiephox/mtls/internal/web"
 )
 
+// version is stamped by `make build` (-X main.version=<git tag>); a module install
+// (`go install …/cmd/mtls@v0.3.0`) reports its module version instead.
 var version = "dev"
+
+func init() {
+	if version != "dev" {
+		return
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		version = bi.Main.Version
+	}
+}
 
 const (
 	tokenFile         = "caddy.token"
