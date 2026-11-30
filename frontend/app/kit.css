@@ -1,0 +1,585 @@
+/*
+ * The admin kit's CSS. Everything components/kit relies on beyond the
+ * shadcn preset (b5fybI) lives here, so a new panel copies this one file and
+ * adds `@import "./kit.css";` under the shadcn import in globals.css.
+ */
+
+@theme inline {
+  /* Popups (menus, popovers, selects, dialogs, sheets, toasts) float above the
+     page: one theme-aware shadow, deeper in dark mode, where a light one vanishes. */
+  --shadow-popup: var(--popup-shadow);
+  --shadow-toast: var(--toast-shadow);
+  /* The shell's lines (top bar, sidebar header/footer/edge, FormBar): one solid
+     colour, so a line reads the same over the sidebar and over the page. */
+  --color-shell-line: var(--shell-line);
+  --font-mono: var(--font-mono);
+  /* Status tones. Components use these, never raw emerald/amber/rose. */
+  --color-ok: var(--ok);
+  --color-ok-fg: var(--ok-fg);
+  --color-ok-bg: var(--ok-bg);
+  --color-warn: var(--warn);
+  --color-warn-fg: var(--warn-fg);
+  --color-warn-bg: var(--warn-bg);
+  --color-info: var(--info);
+  --color-info-fg: var(--info-fg);
+  --color-info-bg: var(--info-bg);
+  --color-danger-fg: var(--danger-fg);
+  --color-danger-bg: var(--danger-bg);
+}
+
+:root {
+  /* Tones: -fg is for text on -bg and clears WCAG AA on white.
+       warn sits at hue ~45 (orange) on purpose: primary is amber (hue ~90),
+       and a warning must never be mistaken for the brand colour. */
+  /* The shell's footer band: the sidebar footer and the FormBar share it. */
+  /* 68px, the sidebar footer's height (the operator's row, p-2 inside the
+     footer's p-2), so the FormBar band's top meets the footer's top. */
+  --shell-foot-h: 4.25rem;
+  --shell-line: var(--border);
+  --popup-shadow:
+    0 10px 30px -8px oklch(0 0 0 / 0.18), 0 2px 8px -2px oklch(0 0 0 / 0.08);
+  /* Toasts sit over the page for seconds while you keep working under them: a
+     tight shadow, so they never darken a band of the table beneath. */
+  --toast-shadow: 0 2px 8px -2px oklch(0 0 0 / 0.12);
+  --ok: oklch(0.56 0.13 155);
+  --ok-fg: oklch(0.45 0.11 155);
+  --ok-bg: oklch(0.56 0.13 155 / 0.1);
+  --warn: oklch(0.64 0.18 45);
+  --warn-fg: oklch(0.5 0.15 42);
+  --warn-bg: oklch(0.64 0.18 45 / 0.1);
+  --info: oklch(0.56 0.15 250);
+  --info-fg: oklch(0.47 0.14 252);
+  --info-bg: oklch(0.56 0.15 250 / 0.1);
+  --danger-fg: oklch(0.5 0.2 27);
+  --danger-bg: oklch(0.577 0.245 27.325 / 0.1);
+}
+
+.dark {
+  --shell-line: color-mix(in srgb, oklch(1 0 0) 10%, var(--background));
+  --popup-shadow:
+    0 16px 40px -8px oklch(0 0 0 / 0.7), 0 4px 12px -2px oklch(0 0 0 / 0.5);
+  --toast-shadow: 0 4px 12px -4px oklch(0 0 0 / 0.45);
+  --ok: oklch(0.76 0.15 155);
+  --ok-fg: oklch(0.84 0.13 155);
+  --ok-bg: oklch(0.76 0.15 155 / 0.15);
+  --warn: oklch(0.75 0.16 50);
+  --warn-fg: oklch(0.83 0.12 55);
+  --warn-bg: oklch(0.75 0.16 50 / 0.15);
+  --info: oklch(0.72 0.13 245);
+  --info-fg: oklch(0.82 0.09 245);
+  --info-bg: oklch(0.72 0.13 245 / 0.15);
+  --danger-fg: oklch(0.78 0.15 22);
+  --danger-bg: oklch(0.704 0.191 22.216 / 0.15);
+}
+
+@layer base {
+  /* The page never scrolls (AppShell's content area does), so nothing may
+     rubber-band the whole window and drag the top bar with it. */
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+  /* Touch: no grey flash on tap (every control draws its own pressed and
+     focus state), and no double-tap-zoom delay on controls. */
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  :where(a, button, input, label, select, summary, textarea, [role="button"]) {
+    touch-action: manipulation;
+  }
+  /* Numbers line up in every number column and badge without opting in.
+     Not whole tables: Inter's tabular figures widen the hyphen too, so a
+     sans "eu-west" or "sfo-edge-03" in a table read "eu - west". A
+     right-aligned cell is a number column (DESIGN.md §4); Time and the
+     tables' `align: "end"` set tabular-nums themselves. */
+  :is(td, th).text-right,
+  [data-slot="badge"] {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/*
+ * The one orchestrated motion: a page fades in once when it mounts.
+ * Opacity only: nothing moves, so a skeleton → content swap never
+ * shifts, and it is short enough not to read as a dim page.
+ */
+@keyframes page-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@utility animate-page-in {
+  animation: page-in 160ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/*
+ * Surfaces. The page is bg-background; everything framed on it (cards,
+ * tables, stat strips, lists) is a surface: card background, 1px ring,
+ * rounded-xl. One rule, so a table never sits darker than the card next to it.
+ */
+@utility surface {
+  @apply rounded-xl bg-card text-card-foreground ring-1 ring-foreground/10;
+}
+
+/* A surface split into cells by hairlines (stat strips, definition lists). */
+@utility surface-divided {
+  @apply grid gap-px overflow-hidden rounded-xl bg-foreground/10 text-card-foreground ring-1 ring-foreground/10;
+  & > * {
+    background-color: var(--card);
+  }
+}
+
+/*
+ * Scrollbars. Without color-scheme, Chrome draws its light default track in
+ * dark mode. Every scroller (page, sidebar, tables, code) gets the same thin,
+ * token-coloured bar on a transparent track. Classic (non-overlay) scrollbars
+ * take layout space, so content narrows instead of sliding under them; the
+ * page keeps scrollbar-gutter: stable so short and tall pages line up.
+ */
+:root {
+  color-scheme: light;
+  --scrollbar: color-mix(in oklch, var(--foreground) 20%, transparent);
+  --scrollbar-hover: color-mix(in oklch, var(--foreground) 35%, transparent);
+}
+.dark {
+  color-scheme: dark;
+}
+
+/* In the base layer, so a utility (`scrollbar-none` on chip strips and
+   segmented tracks) can still turn the bar off. */
+@layer base {
+  @supports (scrollbar-color: auto) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar) transparent;
+    }
+    *:hover {
+      scrollbar-color: var(--scrollbar-hover) transparent;
+    }
+  }
+}
+
+/* Safari until it ships scrollbar-color. */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 9999px;
+    background: var(--scrollbar) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-hover) padding-box;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+/*
+ * The shell's one scroller (AppShell, data-slot="main-scroll").
+ * - scrollbar-gutter: a short page and a tall page line up; no sideways shift.
+ * - overscroll-behavior: the content may bounce, the shell around it may not
+ *   (a FormBar is in the band under it, #shell-foot, so it stays put).
+ * - The track stops short of the bottom edge. Only the webkit pseudo-elements
+ *   can inset a track, and Chromium ignores them once scrollbar-width or
+ *   scrollbar-color is set, so this element resets both to auto (after the
+ *   `*` rules above, which it must outrank). Gecko keeps the thin bar.
+ */
+[data-slot="main-scroll"] {
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  scroll-padding-top: 1rem;
+}
+
+@supports selector(::-webkit-scrollbar) {
+  [data-slot="main-scroll"],
+  [data-slot="main-scroll"]:hover {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  [data-slot="main-scroll"]::-webkit-scrollbar {
+    width: 10px;
+  }
+  [data-slot="main-scroll"]::-webkit-scrollbar-track {
+    background: transparent;
+    margin-block: 4px 12px;
+  }
+  [data-slot="main-scroll"]::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 9999px;
+    background: var(--scrollbar) padding-box;
+  }
+  [data-slot="main-scroll"]::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-hover) padding-box;
+  }
+}
+
+/* ── Rows, badges, scrolling (DESIGN.md › Controls and rows) ───────────── */
+
+@theme inline {
+  --color-chart-value: var(--chart-value);
+  /*
+   * The tint of a table's header, footer and lit rows: half of --muted over
+   * the card, mixed into one opaque colour. A translucent bg-muted/50 came
+   * out a shade apart in cells with positioned content (a button, an sr-only
+   * label): the GPU blends such a cell in its own pass and rounds it 1/255
+   * differently, so the actions column read as a separate block. Inlined,
+   * so it resolves where it is used and follows .dark.
+   */
+  --color-table-tint: color-mix(in srgb, var(--muted) 50%, var(--card));
+}
+
+:root {
+  /* A chart's value line and dots: the amber accent, darkened on white so a
+     2px line reads (the light --primary is too pale on a white card). */
+  --chart-value: oklch(0.62 0.16 70);
+}
+
+.dark {
+  --chart-value: var(--primary);
+}
+
+/*
+ * Row heights (DESIGN.md › Tables). Regular rows are 44px (TableCell
+ * `--row-h`: one 24px control or chip line centred in the 43px left by the
+ * border). `table-dense` makes them 36px for tables inside cards, popovers,
+ * sheets and the run detail.
+ */
+@utility table-dense {
+  --row-h: 2.25rem;
+  & [data-slot="table-head"] {
+    height: 2rem;
+  }
+}
+
+/*
+ * No clickable text (DESIGN.md). Links are Buttons, EntityChips, whole rows
+ * (RowLink), sidebar items or tabs, never underlined words. A stray <a> in
+ * markdown or third-party output is drawn as plain text, so it cannot pass
+ * for a label; nothing here makes one look like a link either.
+ */
+@layer base {
+  a {
+    text-decoration: none;
+  }
+}
+
+/*
+ * A row that opens something (DESIGN.md › Rows that open): the whole row is
+ * the target. It holds one RowLink (components/kit/row-link.tsx), a real
+ * link stretched over it (absolute inset-0, so the row is its containing
+ * block). Hover and keyboard focus light the row; rows without row-host
+ * don't light up at all.
+ */
+@utility row-host {
+  position: relative;
+  cursor: pointer;
+  transition-property: background-color;
+  transition-duration: 150ms;
+  &:hover,
+  &:has([data-row-link]:focus-visible) {
+    background-color: var(--color-table-tint);
+  }
+}
+
+/*
+ * The first/last row of a rounded surface: its row link takes the surface's
+ * corner radius, so the inset focus ring isn't cut off by overflow-hidden.
+ * Unlayered on purpose: it must beat RowLink's `rounded-[inherit]` utility.
+ */
+.surface .row-host:last-child [data-row-link] {
+  border-bottom-left-radius: calc(var(--radius-xl) - 1px);
+  border-bottom-right-radius: calc(var(--radius-xl) - 1px);
+}
+/* Only a list that starts the surface: a header row above it means the
+   first row is not at the rounded edge. */
+.surface ul:first-child > .row-host:first-child [data-row-link] {
+  border-top-left-radius: calc(var(--radius-xl) - 1px);
+  border-top-right-radius: calc(var(--radius-xl) - 1px);
+}
+
+/*
+ * Controls inside a row-host sit above its RowLink, so a chip, a button or
+ * a menu keeps its own click and focus instead of opening the row. In the
+ * base layer, so any utility on the control (`absolute`, `z-*`) still wins.
+ */
+@layer base {
+  .row-host
+    :where(
+      a,
+      button,
+      input,
+      select,
+      textarea,
+      label,
+      summary,
+      [role="button"],
+      [role="checkbox"],
+      [role="switch"],
+      [role="combobox"],
+      [data-slot="tooltip-trigger"]
+    ):not([data-row-link]) {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+/*
+ * Positioned wrappers that are not controls (OverflowList's `relative` box,
+ * anything marked `data-row-pass`) would paint above the RowLink and swallow
+ * the row's click in their empty part. They let the pointer through;
+ * the controls inside take it back.
+ */
+@layer base {
+  .row-host :where([data-slot="overflow-wrap"], [data-row-pass]) {
+    pointer-events: none;
+  }
+  .row-host
+    :where([data-slot="overflow-wrap"], [data-row-pass])
+    :where(
+      a,
+      button,
+      input,
+      label,
+      [role="button"],
+      [data-slot="tooltip-trigger"]
+    ) {
+    pointer-events: auto;
+  }
+}
+
+/* A sideways scroller (chip strips, segmented tracks) without a drawn scrollbar. */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* A chip strip that scrolls: fades its right edge so cut-off chips read as "more". */
+@utility scroll-fade-x {
+  mask-image: linear-gradient(to right, black calc(100% - 1.5rem), transparent);
+}
+
+/* A vertical scroller with more below: fades its bottom edge (a notifications popover). */
+@utility scroll-fade-y {
+  mask-image: linear-gradient(to bottom, black calc(100% - 2rem), transparent);
+}
+
+/*
+ * Badge sizes (DESIGN.md §6 Badges): ONE badge system, two sizes picked by
+ * where the badge sits, not by each call site.
+ *   compact (default): inside table rows, dense lists, chips' lines, menus.
+ *   regular: off-row places, i.e. page titles (PageHeader), section and card
+ *   headers, definition lists (Facts, Meta / Definition), stat cells.
+ * A container opts its badges in with `data-badge-size="regular"`; a table
+ * (and any `data-badge-size="compact"`) switches them back, so a table
+ * inside a card stays compact. A badge's own `size` prop sets the attribute
+ * on itself and wins. Pills = StatusBadge / ui Badge;
+ * tags = Tag.
+ */
+:root,
+[data-badge-size="compact"],
+[data-slot="table"] {
+  --pill-h: 1.25rem; /* 20px */
+  --pill-px: 0.5rem;
+  --pill-text: 0.75rem; /* 12px */
+  --pill-leading: 1rem;
+  --pill-icon: 0.75rem;
+  --tag-h: 1.25rem; /* 20px: the compact pill's height, one height per row */
+  --tag-px: 0.3125rem;
+  --tag-text: 0.6875rem; /* 11px */
+  --tag-icon: 0.75rem;
+}
+[data-badge-size="regular"] {
+  --pill-h: 1.5rem; /* 24px: a chip's height, so chips and badges share a line */
+  --pill-px: 0.625rem;
+  --pill-text: 0.8125rem; /* 13px */
+  --pill-leading: 1.25rem;
+  --pill-icon: 0.875rem;
+  --tag-h: 1.5rem; /* 24px: the regular pill's (and a chip's) height */
+  --tag-px: 0.4375rem;
+  --tag-text: 0.8125rem; /* 13px */
+  --tag-icon: 0.875rem;
+}
+
+/*
+ * Hover follows the container's shape (DESIGN.md › Rows that open): a
+ * rounded frame that holds hoverable rows clips them to its corners, so the
+ * first/last row's hover fill is never square on a rounded edge. `clip`,
+ * not `hidden`: it makes no scroll container, so sticky headers and columns
+ * inside still stick, and row links draw their focus ring inset.
+ */
+@layer base {
+  /* Base layer: an explicit overflow utility on the frame (a scroller) wins. */
+  .surface:has(.row-host),
+  .surface:has([data-hover-row]),
+  [data-slot="card"]:has(.row-host),
+  [data-slot="popover-content"]:has(.row-host) {
+    overflow: clip;
+  }
+}
+
+/*
+ * Anchors (DESIGN.md §10): a row's line is 24px, the chip height. A cell or
+ * list row puts each line of mixed content (mono name + tag + badge, a
+ * badge alone, an icon + text) in a `cell-line`: one 24px flex line, items
+ * centred, so everything on it shares the row's centre line without any
+ * px nudge. Plain text needs nothing (cells are `leading-6`).
+ */
+:root {
+  /* Table rows (DESIGN.md §6, §10 Anchors): row height incl. its 1px
+     border, and the padding that centres the 24px line in what is left
+     (9.5px regular, 5.5px dense: same above and below). */
+  --row-h: 2.75rem;
+  --row-line: 1.5rem;
+  --row-pad-y: calc((var(--row-h) - 1px - var(--row-line)) / 2);
+}
+[data-slot="table-cell"] {
+  --row-pad-y: calc((var(--row-h) - 1px - var(--row-line)) / 2);
+  /* Half a pixel higher than the even split: with collapsed borders the
+     row's 1px rule shares the cell's bottom edge, and the even split left
+     every line 0.5px under the visible row's centre (measured). */
+  --row-pad-top: calc(var(--row-pad-y) - 0.5px);
+  --row-pad-bottom: calc(var(--row-pad-y) + 0.5px);
+}
+/* A cell holding the row menu (⋯, a 28px icon-sm button): its line is the
+   button's 28px, so the padding shrinks to match and the row keeps its
+   height (44px regular: 7.5px above and below; dense 36px: 3.5px). */
+[data-slot="table-cell"]:has([data-slot="row-menu"]) {
+  --row-line: 1.75rem;
+}
+@layer base {
+  /* An inline box straight in a cell (a 24px chip, a 20px badge) sits on
+     the top of its line, not on the text baseline: a baseline-aligned 24px
+     chip in a 20px line pushes the line (and the row) 1px taller and off
+     centre. The cell's own vertical-align does the centring. */
+  [data-slot="table-cell"] > :is(.inline-flex, .inline-block, .inline-grid) {
+    vertical-align: top;
+  }
+  /* Optical centring (DESIGN.md §10): a cell centres its line's font box,
+     whose descender room puts lowercase letters and digits ~1.7px under
+     the row's centre. Trimming the cell to the x-height and the baseline
+     centres the letters; inline boxes (chips, badges, buttons) then align
+     their middle to the letters' middle, so they stay centred too.
+     Top-aligned multiline rows keep their lines. Browsers without
+     text-box (Firefox today) keep the font-box centring. */
+  @supports (text-box: trim-both ex alphabetic) {
+    [data-slot="table-row"]:not([data-multiline]) > [data-slot="table-cell"] {
+      text-box: trim-both ex alphabetic;
+    }
+    [data-slot="table-row"]:not([data-multiline])
+      > [data-slot="table-cell"]
+      > :is(.inline-flex, .inline-block, .inline-grid) {
+      vertical-align: middle;
+    }
+  }
+}
+@utility cell-line {
+  display: flex;
+  min-height: 1.5rem;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+  line-height: 1.5rem;
+}
+
+/* FadeScroll (components/kit/capped-list.tsx): more hidden above / both ends. */
+@utility scroll-fade-top {
+  mask-image: linear-gradient(to top, black calc(100% - 2rem), transparent);
+}
+@utility scroll-fade-both {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 2rem,
+    black calc(100% - 2rem),
+    transparent
+  );
+}
+
+/*
+ * Bottom clearances: what is pinned to the bottom of the scroller, so
+ * nothing else lands on it.
+ * - `--form-bar-clearance`: a FormBar's height while one is on the page (one
+ *   57px row from sm, two rows on phones: status line + buttons).
+ * - `--bulk-bar-clearance`: a table's BulkBar (one 48px row, plus its 12px
+ *   gap) while rows are selected.
+ * Toasts start above both; the BulkBar itself sits above a FormBar.
+ */
+:root {
+  --form-bar-clearance: 0rem;
+  --bulk-bar-clearance: 0rem;
+}
+body:has([data-slot="form-bar"]) {
+  --form-bar-clearance: 6rem;
+}
+@media (min-width: 40rem) {
+  body:has([data-slot="form-bar"]) {
+    --form-bar-clearance: 3.75rem;
+  }
+}
+body:has([data-slot="bulk-bar"]) {
+  --bulk-bar-clearance: 3.75rem;
+}
+body:has([data-slot="form-bar"], [data-slot="bulk-bar"])
+  [data-slot="toast-viewport"] {
+  bottom: calc(1rem + var(--form-bar-clearance) + var(--bulk-bar-clearance));
+}
+
+/*
+ * A row's selection checkbox (components/kit/row-select.tsx): the hit layer
+ * covers its whole cell above the RowLink, so a click that misses the box
+ * selects nothing and opens nothing.
+ */
+[data-slot="table-cell"]:has(> [data-select-hit]) {
+  position: relative;
+}
+[data-select-hit] {
+  position: absolute;
+  /* Not over the row's 1px rule: the box centres in the visible row. */
+  inset: 0 0 1px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+
+/* SidebarAutoCollapse: the first fold at tablet width is instant (no width
+   transition on hydration). */
+[data-sidebar-instant] [data-slot="sidebar-gap"],
+[data-sidebar-instant] [data-slot="sidebar-container"],
+[data-sidebar-instant] [data-slot="sidebar"] * {
+  transition: none !important;
+}
+
+/* Italic text (an unsaved value or label) in a truncating box: the last
+   glyph leans past the content edge and overflow: hidden cut it ("interva").
+   A sliver of end padding keeps the overhang inside. */
+.italic .truncate,
+.truncate.italic,
+.italic.truncate {
+  padding-inline-end: 0.15em;
+}

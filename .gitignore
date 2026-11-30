@@ -1,0 +1,18 @@
+# Build output
+/bin/
+
+# The embedded panel: only the placeholder is committed (make ui / make clean)
+/internal/web/dist/*
+!/internal/web/dist/index.html
+
+# Panel
+/frontend/node_modules/
+/frontend/.next/
+/frontend/out/
+/frontend/next-env.d.ts
+/frontend/*.tsbuildinfo
+
+# Machine-specific values and secrets
+local.env
+.magic/
+.DS_Store

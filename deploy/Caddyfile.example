@@ -1,0 +1,31 @@
+# Caddy built with the mtls plugin:
+#   xcaddy build --with github.com/sweetiephox/mtls/caddy
+{
+	mtls {
+		server     http://127.0.0.1:7443    # where `mtls serve` listens (or unix//run/mtls/mtls.sock)
+		token_file /etc/caddy/mtls.token    # from `mtls caddy-token`, readable by caddy only
+	}
+}
+
+# The admin panel: any known certificate gets in; only members of sudo can use it.
+mtls.example.com {
+	mtls_panel
+}
+
+# Any user with a valid certificate.
+wiki.example.com {
+	mtls
+	reverse_proxy 127.0.0.1:3000
+}
+
+# Only users in the group "ops" (or "admins").
+grafana.example.com {
+	mtls ops admins
+	reverse_proxy 127.0.0.1:3001
+}
+
+# Only one path needs a certificate; the rest of the site stays public.
+blog.example.com {
+	mtls /admin/* editors
+	reverse_proxy 127.0.0.1:3002
+}

@@ -1,0 +1,7 @@
+/*
+ * This panel's own CSS. It loads after app/globals.css and app/kit.css (both
+ * kit files, never edited here), so a rule here can build on the kit's tokens
+ * and utilities. Keep it small: most needs are already a kit token, utility
+ * or component prop (DESIGN.md). A rule every panel would want belongs
+ * upstream in the kit's app/kit.css (docs/kit-sync.md).
+ */

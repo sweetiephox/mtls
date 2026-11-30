@@ -1,0 +1,52 @@
+# systemd unit for the mtls server.
+#
+# Setup (once, as root):
+#   useradd --system --home-dir /var/lib/mtls --shell /usr/sbin/nologin mtls
+#   install -d -o mtls -g mtls -m 0700 /var/lib/mtls
+#   sudo -u mtls mtls init -data /var/lib/mtls            # asks for the CA passphrase
+#   install -d -m 0700 /etc/mtls
+#   systemd-ask-password -n "CA passphrase:" | systemd-creds encrypt --name=mtls-passphrase - /etc/mtls/passphrase.cred
+#   install -m 0644 deploy/mtls.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now mtls
+#
+# The CA key stays encrypted on disk (ca.key.age). The passphrase that opens it is a
+# systemd credential, encrypted with the host's TPM2 and/or /var/lib/systemd/credential.secret,
+# and only exists decrypted in this service's private credential directory while it runs.
+
+[Unit]
+Description=mtls client-certificate authority
+After=network.target
+
+[Service]
+User=mtls
+Group=mtls
+ExecStart=/usr/local/bin/mtls serve -data /var/lib/mtls -listen 127.0.0.1:7443
+LoadCredentialEncrypted=mtls-passphrase:/etc/mtls/passphrase.cred
+Restart=on-failure
+RestartSec=5
+
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mtls
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

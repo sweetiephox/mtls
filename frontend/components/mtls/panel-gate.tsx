@@ -1,0 +1,178 @@
+"use client"
+
+import { createContext, useContext, useState } from "react"
+import {
+  FileClockIcon,
+  KeyRoundIcon,
+  LayoutDashboardIcon,
+  ShieldOffIcon,
+  UsersIcon,
+  UsersRoundIcon,
+} from "lucide-react"
+
+import {
+  AppShell,
+  ProductMark,
+  type NavGroup,
+} from "@/components/kit/app-shell"
+import { PanelBreadcrumb } from "@/components/kit/crumbs"
+import { OperatorBadge } from "@/components/kit/operator"
+import { PanelProvider } from "@/components/kit/panel-context"
+import { EmptyState, ErrorState, LoadingState } from "@/components/kit/states"
+import { Tag } from "@/components/kit/tag"
+import { ThemeToggle } from "@/components/kit/theme-toggle"
+import { usePoll } from "@/hooks/use-poll"
+import { api, type Me } from "@/lib/mtls-api"
+import { kitConfig } from "@/kit.config"
+
+/**
+ * The sidebar's sections. Create and detail pages live under their section
+ * (/users/new, /users/view?name=…) and keep it lit.
+ */
+export const NAV: NavGroup[] = [
+  {
+    label: "Authority",
+    items: [
+      {
+        href: "/",
+        label: "Overview",
+        icon: <LayoutDashboardIcon aria-hidden />,
+      },
+      { href: "/users", label: "Users", icon: <UsersIcon aria-hidden /> },
+      {
+        href: "/groups",
+        label: "Groups",
+        icon: <UsersRoundIcon aria-hidden />,
+      },
+      {
+        href: "/certs",
+        label: "Certificates",
+        icon: <KeyRoundIcon aria-hidden />,
+      },
+      {
+        href: "/audit",
+        label: "Audit log",
+        icon: <FileClockIcon aria-hidden />,
+      },
+    ],
+  },
+]
+
+const CRUMBS = { new: "New user", view: "User", issue: "Issue certificate" }
+
+const MeContext = createContext<Me | null>(null)
+
+/** The signed-in administrator (always a member of sudo inside the shell). */
+export function useMe(): Me | null {
+  return useContext(MeContext)
+}
+
+/** The sidebar state the shadcn sidebar wrote to its cookie, read once in the browser. */
+function sidebarOpen(): boolean {
+  if (typeof document === "undefined") return true
+  return !document.cookie.split("; ").includes("sidebar_state=false")
+}
+
+/**
+ * Who is this? `GET /api/me` decides what the page shows: the panel for
+ * members of sudo, a short explanation for everyone else. The identity is
+ * the client certificate's, checked by Caddy; there is no sign-in here.
+ */
+export function PanelGate({ children }: { children: React.ReactNode }) {
+  const me = usePoll((signal) => api.me(signal))
+  // Read on the first client render: the shell only mounts after /api/me.
+  const [open] = useState(sidebarOpen)
+
+  if (me.initial && !me.error) {
+    return (
+      <Standalone>
+        <LoadingState
+          label="Checking your certificate…"
+          className="justify-center"
+        />
+      </Standalone>
+    )
+  }
+  if (!me.data) {
+    return (
+      <Standalone>
+        <ErrorState
+          title="Couldn’t check who you are"
+          message={me.error ?? undefined}
+          onRetry={me.reload}
+          retrying={me.loading}
+        />
+      </Standalone>
+    )
+  }
+  if (!me.data.sudo) {
+    return (
+      <Standalone>
+        <EmptyState
+          icon={ShieldOffIcon}
+          titleAs="h1"
+          title={`Signed in as ${me.data.username}`}
+          description={
+            <span className="grid gap-3">
+              <span>
+                Only members of <span className="font-mono">sudo</span> can use
+                this panel. Ask an administrator if you need access.
+              </span>
+              <span className="flex flex-wrap items-center justify-center gap-1">
+                {me.data.groups.length ? (
+                  <>
+                    <span className="text-xs">Your groups:</span>
+                    {me.data.groups.map((group) => (
+                      <Tag key={group} mono>
+                        {group}
+                      </Tag>
+                    ))}
+                  </>
+                ) : (
+                  <span className="text-xs">You are in no groups.</span>
+                )}
+              </span>
+            </span>
+          }
+        />
+      </Standalone>
+    )
+  }
+
+  return (
+    <MeContext value={me.data}>
+      <PanelProvider>
+        <AppShell
+          defaultOpen={open}
+          product={kitConfig.productName}
+          icon={kitConfig.icon}
+          nav={NAV}
+          breadcrumb={<PanelBreadcrumb groups={NAV} home="/" labels={CRUMBS} />}
+          footer={
+            <OperatorBadge
+              name={me.data.username}
+              detail="via client certificate"
+            />
+          }
+        >
+          {children}
+        </AppShell>
+      </PanelProvider>
+    </MeContext>
+  )
+}
+
+/** A page without the shell: the product mark, the theme toggle and one message. */
+function Standalone({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-dvh flex-col bg-background">
+      <header className="flex h-12 items-center justify-between border-b border-shell-line px-3">
+        <ProductMark product={kitConfig.productName} icon={kitConfig.icon} />
+        <ThemeToggle />
+      </header>
+      <main className="mx-auto grid w-full max-w-xl flex-1 content-center px-4 py-10">
+        {children}
+      </main>
+    </div>
+  )
+}
