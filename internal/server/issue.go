@@ -27,7 +27,9 @@ type Issued struct {
 // Issue signs a certificate for username and records it. With a CSR only the CSR's
 // public key is used and no private key ever exists here; without one, a key is made,
 // bundled into a PKCS#12 file with a random password, and forgotten.
-func Issue(ctx context.Context, st *store.Store, c *ca.CA, actor, username, label string, days int, csrPEM []byte, modern bool) (*Issued, error) {
+// withCSR says a CSR was supplied (even an empty one, which is then an error): the mode
+// never silently switches to a server-made key.
+func Issue(ctx context.Context, st *store.Store, c *ca.CA, actor store.Actor, username, label string, days int, withCSR bool, csrPEM []byte, modern bool) (*Issued, error) {
 	u, err := st.User(ctx, username)
 	if err != nil {
 		return nil, err
@@ -47,7 +49,7 @@ func Issue(ctx context.Context, st *store.Store, c *ca.CA, actor, username, labe
 	if label != "" {
 		base += "-" + label
 	}
-	if len(strings.TrimSpace(string(csrPEM))) > 0 {
+	if withCSR {
 		pub, err := ca.ParseCSR(csrPEM)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrBadRequest, err)
@@ -60,7 +62,7 @@ func Issue(ctx context.Context, st *store.Store, c *ca.CA, actor, username, labe
 		if err != nil {
 			return nil, err
 		}
-		return &Issued{Cert: rec, Filename: base + ".crt"}, nil
+		return &Issued{Cert: rec, Filename: base + "-" + rec.Serial[:8] + ".crt"}, nil
 	}
 	key, err := ca.NewKey()
 	if err != nil {
@@ -79,10 +81,10 @@ func Issue(ctx context.Context, st *store.Store, c *ca.CA, actor, username, labe
 	if err != nil {
 		return nil, err
 	}
-	return &Issued{Cert: rec, P12: p12, Password: password, Filename: base + ".p12"}, nil
+	return &Issued{Cert: rec, P12: p12, Password: password, Filename: base + "-" + rec.Serial[:8] + ".p12"}, nil
 }
 
-func record(ctx context.Context, st *store.Store, actor, username, label string, leaf *ca.Leaf) (store.Cert, error) {
+func record(ctx context.Context, st *store.Store, actor store.Actor, username, label string, leaf *ca.Leaf) (store.Cert, error) {
 	return st.AddCert(ctx, actor, username, store.NewCert{
 		Serial:      leaf.Serial,
 		Fingerprint: leaf.Fingerprint,

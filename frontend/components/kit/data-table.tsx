@@ -41,6 +41,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import {
+  shownFromOf,
   useColumnVisibility,
   type ColumnOption,
 } from "@/hooks/use-column-visibility"
@@ -112,6 +113,7 @@ export function columnOptionsOf<TData extends RowData>(
         label,
         hideable:
           column.meta?.hideable !== false && column.enableHiding !== false,
+        shownFrom: shownFromOf(column.meta?.className),
       },
     ]
   })
@@ -122,6 +124,15 @@ export function visibilityState(
   hidden: ReadonlySet<string>
 ): ColumnVisibilityState {
   return Object.fromEntries([...hidden].map((id) => [id, false]))
+}
+
+/** The pagination state for a new page size: the page holding the old first row. */
+export function resizedPage(
+  current: PaginationState,
+  pageSize: number
+): PaginationState {
+  const first = current.pageIndex * current.pageSize
+  return { pageIndex: Math.floor(first / pageSize), pageSize }
 }
 
 /** Whether a column's className hides it at some width (`hidden md:table-cell`). */
@@ -228,6 +239,12 @@ export function DataTable<TData extends RowData>({
     setFilterSeen(globalFilter)
     setPagination((current) => ({ ...current, pageIndex: 0 }))
   }
+  // A new `pageSize` goes into the table's own state (one pagination state,
+  // not a prop for the footer and a stale size for the rows), keeping the
+  // first row on screen on the page that now holds it.
+  if (pagination.pageSize !== pageSize) {
+    setPagination((current) => resizedPage(current, pageSize))
+  }
 
   const table = useTable({
     features: tableKit,
@@ -244,14 +261,15 @@ export function DataTable<TData extends RowData>({
 
   const rows = table.getRowModel().rows
   const total = table.getFilteredRowModel().rows.length
-  const { pageIndex } = pagination
+  // Everything below reads the table's state, the same the rows came from.
+  const { pageIndex, pageSize: size } = pagination
   // Rows went away under the current page (a poll, a delete): clamp.
-  const lastPage = Math.max(0, Math.ceil(total / pageSize) - 1)
+  const lastPage = Math.max(0, Math.ceil(total / size) - 1)
   if (pageIndex > lastPage) {
     setPagination((current) => ({ ...current, pageIndex: lastPage }))
   }
-  const from = total === 0 ? 0 : pageIndex * pageSize + 1
-  const to = Math.min(total, (pageIndex + 1) * pageSize)
+  const from = total === 0 ? 0 : pageIndex * size + 1
+  const to = Math.min(total, (pageIndex + 1) * size)
   const pageIds = rows.map((row) => row.id)
   // Selected rows out of sight (other pages): counted in the BulkBar and
   // handed to bulkActions, so the confirm can say the action reaches them.
@@ -319,7 +337,7 @@ export function DataTable<TData extends RowData>({
           </TableHeader>
           <TableBody aria-busy={loading || undefined}>
             {loading && rows.length === 0 ? (
-              Array.from({ length: Math.min(pageSize, 6) }, (_, index) => (
+              Array.from({ length: Math.min(size, 6) }, (_, index) => (
                 <TableRow key={index}>
                   <TableCell colSpan={span}>
                     <Skeleton className="h-6 w-full" />
@@ -394,7 +412,7 @@ export function DataTable<TData extends RowData>({
           </TableBody>
         </Table>
       </div>
-      {total > pageSize ? (
+      {total > size ? (
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="tabular-nums" aria-live="polite">
             {from}–{to} of {total}

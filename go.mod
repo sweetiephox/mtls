@@ -2,6 +2,8 @@ module github.com/sweetiephox/mtls
 
 go 1.26.0
 
+toolchain go1.26.11
+
 require (
 	filippo.io/age v1.3.2
 	golang.org/x/term v0.48.0

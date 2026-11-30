@@ -4,6 +4,7 @@
 	mtls {
 		server     http://127.0.0.1:7443    # where `mtls serve` listens (or unix//run/mtls/mtls.sock)
 		token_file /etc/caddy/mtls.token    # from `mtls caddy-token`, readable by caddy only
+		# max_stale 1h                      # refuse gated requests if the list is older than this
 	}
 }
 
@@ -24,7 +25,8 @@ grafana.example.com {
 	reverse_proxy 127.0.0.1:3001
 }
 
-# Only one path needs a certificate; the rest of the site stays public.
+# Only one path needs a certificate; the rest of the site stays public (and never
+# receives identity headers).
 blog.example.com {
 	mtls /admin/* editors
 	reverse_proxy 127.0.0.1:3002

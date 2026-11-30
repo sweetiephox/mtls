@@ -2,7 +2,12 @@
 
 import { useState } from "react"
 import { useSearchParams } from "next/navigation"
-import { CheckIcon, DownloadIcon, TriangleAlertIcon } from "lucide-react"
+import {
+  CheckIcon,
+  CircleHelpIcon,
+  DownloadIcon,
+  TriangleAlertIcon,
+} from "lucide-react"
 
 import { FormBar, focusFormBarStatus } from "@/components/kit/form-bar"
 import { LeaveGuardDialog, useLeaveGuard } from "@/components/kit/leave-guard"
@@ -14,6 +19,7 @@ import { Facts } from "@/components/kit/facts"
 import { Time } from "@/components/kit/time"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Field,
   FieldDescription,
@@ -32,7 +38,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { fromBase64, saveFile, shortHex } from "@/lib/download"
 import { userHref } from "@/lib/entities"
-import { api, messageOf, type Issued } from "@/lib/mtls-api"
+import { ApiError, api, messageOf, type Issued } from "@/lib/mtls-api"
 import { NAME_HINT, nameProblem } from "@/lib/names"
 
 type Compat = "compatible" | "modern"
@@ -48,35 +54,134 @@ const COMPAT = [
 
 const MAX_DAYS = 825
 
+/**
+ * What the page holds besides the form: a one-time credential (bound to the
+ * certificate's own user, whatever the address says now), or an issue whose
+ * outcome is unknown.
+ */
+export type Outcome =
+  | { kind: "issued"; issued: Issued; downloaded: boolean; saved: boolean }
+  | { kind: "unknown"; user: string }
+
+/**
+ * After the address names `target`: whether `outcome` still shows. A
+ * credential not yet confirmed as saved always does (it can't be shown
+ * again); anything else belongs to the user it was for.
+ */
+export function keepOutcome(outcome: Outcome | null, target: string): boolean {
+  if (!outcome) return false
+  if (outcome.kind === "issued") {
+    if (!outcome.saved) return true
+    return sameName(outcome.issued.cert.username, target)
+  }
+  return sameName(outcome.user, target)
+}
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+/** The certificates of `user`, where a maybe-issued one can be checked and revoked. */
+export const certsOfHref = (user: string) =>
+  `/certs?user=${encodeURIComponent(user)}`
+
 /** /users/issue?name=…: a new certificate, its key made on the server and shown once. */
 export function IssueForm() {
   const name = useSearchParams().get("name") ?? ""
-  const [issued, setIssued] = useState<Issued | null>(null)
+  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  // A new target starts over (adjusting state during render), except for a
+  // credential the operator hasn't confirmed saving.
+  const [target, setTarget] = useState(name)
+  if (target !== name) {
+    setTarget(name)
+    if (!keepOutcome(outcome, name)) setOutcome(null)
+  }
+
+  const issued = outcome?.kind === "issued" ? outcome : null
+  const owner = issued ? issued.issued.cert.username : name
+  // One guard for the whole handoff, so it never lapses between the request
+  // and its result: on while issuing, and until the result is confirmed saved.
+  const [busy, setBusy] = useState(false)
+  const guard = useLeaveGuard(busy || (issued !== null && !issued.saved))
 
   return (
-    <div className="grid gap-8">
+    <div className="grid min-w-0 grid-cols-1 gap-8">
       <PageHeader
         back={{
-          href: name ? userHref(name) : "/users",
-          label: name || "Users",
+          href: owner ? userHref(owner) : "/users",
+          label: owner || "Users",
         }}
         title="Issue certificate"
         description={
-          name ? (
-            <>
-              For <span className="font-mono">{name}</span>. The private key is
-              made here, packed into a password-protected .p12 and not kept.
-            </>
+          owner ? (
+            <span className="wrap-anywhere">
+              For <span className="font-mono">{owner}</span>.{" "}
+              {issued
+                ? "Save the .p12 and its password now: neither is kept."
+                : "The private key is made here, packed into a password-protected .p12 and not kept."}
+            </span>
           ) : (
             "No user was named in the address."
           )
         }
       />
-      {!name ? null : issued ? (
-        <IssuedPanel user={name} issued={issued} />
-      ) : (
-        <Form user={name} onIssued={setIssued} />
-      )}
+      {issued ? (
+        <IssuedPanel
+          issued={issued.issued}
+          downloaded={issued.downloaded}
+          onDownloaded={() => setOutcome({ ...issued, downloaded: true })}
+          saved={issued.saved}
+          onSavedChange={(saved) => setOutcome({ ...issued, saved })}
+          addressNames={name && !sameName(name, owner) ? name : null}
+          // Saved: replace this page in the history, so Back on the user's
+          // page never returns to a spent form. Not yet: ask first.
+          onDone={() =>
+            issued.saved
+              ? guard.done(userHref(owner))
+              : guard.leave(userHref(owner))
+          }
+        />
+      ) : outcome?.kind === "unknown" ? (
+        <OutcomeUnknown user={outcome.user} />
+      ) : name ? (
+        // Keyed: another target never inherits this one's fields or errors.
+        <Form
+          key={name}
+          user={name}
+          // A late answer for an earlier target still lands here: the key
+          // can't be shown again, so it is never dropped.
+          onIssued={(result) =>
+            setOutcome({
+              kind: "issued",
+              issued: result,
+              downloaded: false,
+              saved: false,
+            })
+          }
+          onUnknown={(user) => setOutcome({ kind: "unknown", user })}
+          onBusyChange={setBusy}
+          onCancel={() => guard.leave(userHref(name))}
+        />
+      ) : null}
+      <LeaveGuardDialog
+        guard={guard}
+        action="Leave"
+        {...(issued
+          ? issued.downloaded
+            ? {
+                title: "Saved the password too?",
+                description:
+                  "You haven’t confirmed saving the .p12 and its password. Neither can be shown again: without them you would have to revoke this certificate and issue a new one.",
+              }
+            : {
+                title: "Leave without the .p12?",
+                description:
+                  "It hasn’t been downloaded. The key can’t be shown again: you would have to revoke this certificate and issue a new one.",
+              }
+          : {
+              title: "Leave while issuing?",
+              description:
+                "The certificate may be issued in a moment. If you leave, its key and password are lost: you would have to find and revoke it, then issue a new one.",
+            })}
+      />
     </div>
   )
 }
@@ -84,9 +189,15 @@ export function IssueForm() {
 function Form({
   user,
   onIssued,
+  onUnknown,
+  onBusyChange,
+  onCancel,
 }: {
   user: string
   onIssued: (issued: Issued) => void
+  onUnknown: (user: string) => void
+  onBusyChange: (busy: boolean) => void
+  onCancel: () => void
 }) {
   const [label, setLabel] = useState("")
   const [days, setDays] = useState("365")
@@ -114,6 +225,7 @@ function Form({
       return
     }
     setBusy(true)
+    onBusyChange(true)
     setServerError(null)
     try {
       const result = await api.issue(user, {
@@ -123,15 +235,20 @@ function Form({
       })
       toast.add({
         title: "Certificate issued",
-        description: user,
+        description: result.cert.username,
         type: "success",
       })
       onIssued(result)
     } catch (error) {
+      if (error instanceof ApiError && error.outcomeUnknown) {
+        onUnknown(user)
+        return
+      }
       setServerError(messageOf(error))
       focusFormBarStatus(form)
     } finally {
       setBusy(false)
+      onBusyChange(false)
     }
   }
 
@@ -145,7 +262,11 @@ function Form({
       : "The password is shown once, on the next screen."
 
   return (
-    <form onSubmit={submit} noValidate className="grid max-w-3xl gap-8">
+    <form
+      onSubmit={submit}
+      noValidate
+      className="grid max-w-3xl min-w-0 grid-cols-1 gap-8"
+    >
       <FieldGroup>
         <Field data-invalid={show(labelProblem) ? true : undefined}>
           <FieldLabel htmlFor="cert-label">
@@ -217,7 +338,9 @@ function Form({
       </FieldGroup>
 
       <FormBar status={status} errors={serverError ? [serverError] : []}>
-        <LinkButton href={userHref(user)}>Cancel</LinkButton>
+        <Button type="button" variant="outline" onClick={onCancel}>
+          Cancel
+        </Button>
         <Button type="submit" disabled={busy}>
           {busy ? <Spinner data-icon="inline-start" /> : null}
           Issue certificate
@@ -227,20 +350,63 @@ function Form({
   )
 }
 
-/** The one-time result: the .p12 to download and its password to copy. */
-function IssuedPanel({ user, issued }: { user: string; issued: Issued }) {
-  const [downloaded, setDownloaded] = useState(false)
-  // Leaving before the download loses the key for good: ask first.
-  const guard = useLeaveGuard(Boolean(issued.p12) && !downloaded)
+/**
+ * The answer was lost: the certificate may exist, with a key nobody has.
+ * No retry from here: look first, then revoke what shouldn't be live.
+ */
+function OutcomeUnknown({ user }: { user: string }) {
+  return (
+    <div className="grid max-w-3xl min-w-0 grid-cols-1 gap-6">
+      <Alert variant="destructive" role="alert">
+        <CircleHelpIcon aria-hidden />
+        <AlertTitle>The certificate may have been issued</AlertTitle>
+        <AlertDescription className="wrap-anywhere">
+          The server’s answer didn’t arrive complete, so the key and password,
+          if any, are lost. Check <span className="font-mono">{user}</span>’s
+          certificates: revoke one you don’t recognise, then issue again from
+          the user’s page.
+        </AlertDescription>
+      </Alert>
+      <div className="flex flex-wrap gap-2">
+        <LinkButton href={certsOfHref(user)} variant="default">
+          Check certificates
+        </LinkButton>
+        <LinkButton href={userHref(user)}>Open user</LinkButton>
+      </div>
+    </div>
+  )
+}
 
+/**
+ * The one-time result: the .p12 to download and its password to copy. Leaving
+ * asks until the operator confirms both are saved, not just downloaded.
+ */
+function IssuedPanel({
+  issued,
+  downloaded,
+  onDownloaded,
+  saved,
+  onSavedChange,
+  addressNames,
+  onDone,
+}: {
+  issued: Issued
+  downloaded: boolean
+  onDownloaded: () => void
+  saved: boolean
+  onSavedChange: (saved: boolean) => void
+  /** The address now names another user (this result is still theirs). */
+  addressNames: string | null
+  onDone: () => void
+}) {
   function download() {
     if (!issued.p12) return
     saveFile(issued.filename, fromBase64(issued.p12), "application/x-pkcs12")
-    setDownloaded(true)
+    onDownloaded()
   }
 
   return (
-    <div className="grid max-w-3xl gap-6">
+    <div className="grid max-w-3xl min-w-0 grid-cols-1 gap-6">
       <Alert variant="destructive">
         <TriangleAlertIcon aria-hidden />
         <AlertTitle>Shown once</AlertTitle>
@@ -250,51 +416,91 @@ function IssuedPanel({ user, issued }: { user: string; issued: Issued }) {
           the only fix is to revoke this certificate and issue a new one.
         </AlertDescription>
       </Alert>
-
-      {issued.p12 ? (
-        <div className="grid gap-4 surface p-4">
-          <Field>
-            <FieldLabel htmlFor="issued-file">Certificate and key</FieldLabel>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button id="issued-file" onClick={download}>
-                {downloaded ? (
-                  <CheckIcon data-icon="inline-start" aria-hidden />
-                ) : (
-                  <DownloadIcon data-icon="inline-start" aria-hidden />
-                )}
-                Download {issued.filename}
-              </Button>
-              {downloaded ? (
-                <span className="text-sm text-muted-foreground" role="status">
-                  Downloaded. You can download it again until you leave.
-                </span>
-              ) : null}
-            </div>
-          </Field>
-          {issued.password ? (
-            <Field>
-              <FieldLabel htmlFor="issued-password">Password</FieldLabel>
-              <div className="sm:w-96">
-                <SecretField
-                  id="issued-password"
-                  value={issued.password}
-                  label="password"
-                />
-              </div>
-              <FieldDescription>
-                Asked for when the .p12 is imported on the device.
-              </FieldDescription>
-            </Field>
-          ) : null}
-        </div>
+      {addressNames ? (
+        <Alert role="status">
+          <AlertTitle>
+            Still the certificate for {issued.cert.username}
+          </AlertTitle>
+          <AlertDescription className="wrap-anywhere">
+            The address now names{" "}
+            <span className="font-mono">{addressNames}</span>. Save this one
+            first; the form for{" "}
+            <span className="font-mono">{addressNames}</span> comes after.
+          </AlertDescription>
+        </Alert>
       ) : null}
+
+      <div className="grid min-w-0 grid-cols-1 gap-4 surface p-4">
+        <Field>
+          {/* Not the button's label: its name stays "Download .p12". */}
+          <FieldLabel id="issued-file-label">Certificate and key</FieldLabel>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              id="issued-file"
+              onClick={download}
+              aria-describedby="issued-file-label issued-filename"
+            >
+              {downloaded ? (
+                <CheckIcon data-icon="inline-start" aria-hidden />
+              ) : (
+                <DownloadIcon data-icon="inline-start" aria-hidden />
+              )}
+              Download .p12
+            </Button>
+            {downloaded ? (
+              <span className="text-sm text-muted-foreground" role="status">
+                Downloaded. You can download it again until you leave.
+              </span>
+            ) : null}
+          </div>
+          <FieldDescription
+            id="issued-filename"
+            className="font-mono text-xs wrap-anywhere"
+          >
+            {issued.filename}
+          </FieldDescription>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="issued-password">Password</FieldLabel>
+          <div className="min-w-0 sm:w-96">
+            <SecretField
+              id="issued-password"
+              value={issued.password ?? ""}
+              label="password"
+            />
+          </div>
+          <FieldDescription>
+            Asked for when the .p12 is imported on the device.
+          </FieldDescription>
+        </Field>
+        <Field orientation="horizontal" className="items-start">
+          <Checkbox
+            id="issued-saved"
+            className="mt-0.5"
+            checked={saved}
+            disabled={!downloaded}
+            onCheckedChange={(checked) => onSavedChange(checked === true)}
+            aria-describedby="issued-saved-hint"
+          />
+          <div className="grid gap-0.5">
+            <FieldLabel htmlFor="issued-saved">
+              I saved the .p12 file and its password
+            </FieldLabel>
+            <FieldDescription id="issued-saved-hint">
+              {downloaded
+                ? "Until you tick this, leaving asks first."
+                : "Download the .p12 first."}
+            </FieldDescription>
+          </div>
+        </Field>
+      </div>
 
       <Facts
         items={[
           {
             label: "Serial",
             value: (
-              <span className="font-mono text-xs">
+              <span className="font-mono text-xs" title={issued.cert.serial}>
                 {shortHex(issued.cert.serial)}
               </span>
             ),
@@ -307,7 +513,10 @@ function IssuedPanel({ user, issued }: { user: string; issued: Issued }) {
           {
             label: "Fingerprint",
             value: (
-              <span className="font-mono text-xs">
+              <span
+                className="font-mono text-xs"
+                title={issued.cert.fingerprint}
+              >
                 {shortHex(issued.cert.fingerprint)}
               </span>
             ),
@@ -316,25 +525,10 @@ function IssuedPanel({ user, issued }: { user: string; issued: Issued }) {
       />
 
       <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          // Downloaded: replace this page in the history, so Back on the
-          // user's page never returns to a spent form. Not yet: ask first.
-          onClick={() =>
-            downloaded || !issued.p12
-              ? guard.done(userHref(user))
-              : guard.leave(userHref(user))
-          }
-        >
+        <Button variant={saved ? "default" : "outline"} onClick={onDone}>
           Done
         </Button>
       </div>
-      <LeaveGuardDialog
-        guard={guard}
-        title="Leave without the .p12?"
-        description="It hasn’t been downloaded. The key can’t be shown again: you would have to revoke this certificate and issue a new one."
-        action="Leave"
-      />
     </div>
   )
 }

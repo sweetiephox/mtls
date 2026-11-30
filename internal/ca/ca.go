@@ -53,6 +53,9 @@ func Create(dir, commonName string, days int, passphrase string) (*CA, error) {
 	if passphrase == "" {
 		return nil, errors.New("empty passphrase")
 	}
+	if days < 1 {
+		return nil, errors.New("the CA must be valid for at least one day")
+	}
 	for _, f := range []string{CertFile, KeyFile} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
 			return nil, fmt.Errorf("%s already exists", filepath.Join(dir, f))
@@ -118,6 +121,9 @@ func LoadPublic(dir string) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !cert.BasicConstraintsValid || !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, fmt.Errorf("%s is not a CA certificate (basic constraints / key usage)", CertFile)
+	}
 	return &CA{Cert: cert, PEM: certPEM}, nil
 }
 
@@ -179,7 +185,10 @@ func (c *CA) Issue(username string, pub crypto.PublicKey, days int) (*Leaf, erro
 		return nil, err
 	}
 	now := time.Now().UTC()
-	notAfter := now.AddDate(0, 0, days)
+	// NotBefore is backdated for clock skew; the whole interval, not just what is left
+	// of it, stays within days.
+	notBefore := now.Add(-5 * time.Minute)
+	notAfter := notBefore.AddDate(0, 0, days)
 	if notAfter.After(c.Cert.NotAfter) {
 		notAfter = c.Cert.NotAfter
 	}
@@ -189,7 +198,7 @@ func (c *CA) Issue(username string, pub crypto.PublicKey, days int) (*Leaf, erro
 	tmpl := &x509.Certificate{
 		SerialNumber:          randomSerial(),
 		Subject:               pkix.Name{CommonName: username},
-		NotBefore:             now.Add(-5 * time.Minute),
+		NotBefore:             notBefore,
 		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
@@ -249,7 +258,7 @@ func checkPublicKey(pub crypto.PublicKey) error {
 		}
 		return errors.New("unsupported EC curve")
 	case *rsa.PublicKey:
-		if k.Size()*8 < 2048 {
+		if k.N.BitLen() < 2048 {
 			return errors.New("RSA keys must be at least 2048 bits")
 		}
 		return nil

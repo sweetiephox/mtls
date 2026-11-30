@@ -1,10 +1,11 @@
 "use client"
 
-import { createContext, useContext, useState } from "react"
+import { createContext, useContext, useEffect, useState } from "react"
 import {
   FileClockIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
+  RefreshCwIcon,
   ShieldOffIcon,
   UsersIcon,
   UsersRoundIcon,
@@ -21,8 +22,11 @@ import { PanelProvider } from "@/components/kit/panel-context"
 import { EmptyState, ErrorState, LoadingState } from "@/components/kit/states"
 import { Tag } from "@/components/kit/tag"
 import { ThemeToggle } from "@/components/kit/theme-toggle"
+import { Button } from "@/components/ui/button"
+import { Spinner } from "@/components/ui/spinner"
+import { useRefreshOnFocus } from "@/components/mtls/use-refresh-on-focus"
 import { usePoll } from "@/hooks/use-poll"
-import { api, type Me } from "@/lib/mtls-api"
+import { api, onForbidden, type Me } from "@/lib/mtls-api"
 import { kitConfig } from "@/kit.config"
 
 /**
@@ -77,9 +81,17 @@ function sidebarOpen(): boolean {
  * Who is this? `GET /api/me` decides what the page shows: the panel for
  * members of sudo, a short explanation for everyone else. The identity is
  * the client certificate's, checked by Caddy; there is no sign-in here.
+ *
+ * It is checked again whenever the window gets focus and after any 403
+ * (permissions may have changed: a demoted administrator gets the non-sudo
+ * screen, a promoted user the panel), so an open tab never keeps a shell
+ * the server no longer backs.
  */
 export function PanelGate({ children }: { children: React.ReactNode }) {
   const me = usePoll((signal) => api.me(signal))
+  const recheck = me.reload
+  useRefreshOnFocus(recheck)
+  useEffect(() => onForbidden(recheck), [recheck])
   // Read on the first client render: the shell only mounts after /api/me.
   const [open] = useState(sidebarOpen)
 
@@ -111,6 +123,7 @@ export function PanelGate({ children }: { children: React.ReactNode }) {
         <EmptyState
           icon={ShieldOffIcon}
           titleAs="h1"
+          className="wrap-anywhere"
           title={`Signed in as ${me.data.username}`}
           description={
             <span className="grid gap-3">
@@ -133,6 +146,16 @@ export function PanelGate({ children }: { children: React.ReactNode }) {
                 )}
               </span>
             </span>
+          }
+          action={
+            <Button variant="outline" disabled={me.loading} onClick={recheck}>
+              {me.loading ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <RefreshCwIcon data-icon="inline-start" aria-hidden />
+              )}
+              Check again
+            </Button>
           }
         />
       </Standalone>

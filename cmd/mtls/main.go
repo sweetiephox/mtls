@@ -52,6 +52,7 @@ Usage:
   mtls cert   list [-user NAME] | issue NAME [-label L] [-days 365] [-out FILE] [-csr FILE] [-modern]
               | revoke SERIAL
   mtls audit  [-limit 50]
+  mtls backup -out DIR                              a consistent copy of the data directory, safe while running
   mtls caddy-token                                  print the token the Caddy plugin needs
   mtls version
 
@@ -78,6 +79,8 @@ func main() {
 		err = cmdCert(args)
 	case "audit":
 		err = cmdAudit(args)
+	case "backup":
+		err = cmdBackup(args)
 	case "caddy-token":
 		err = cmdToken(args)
 	case "version", "-version", "--version":
@@ -117,6 +120,16 @@ func newFlags(name string, passphrase, jsonOut bool) *common {
 		c.fs.BoolVar(&c.json, "json", false, "print JSON")
 	}
 	return c
+}
+
+// parseN is parse, refusing more than max positional arguments.
+func (c *common) parseN(args []string, max int) []string {
+	pos := c.parse(args)
+	if len(pos) > max {
+		fmt.Fprintf(os.Stderr, "%s: unexpected argument %q\n", c.fs.Name(), pos[max])
+		os.Exit(2)
+	}
+	return pos
 }
 
 // parse parses flags that may come before or after positional arguments.
@@ -191,12 +204,12 @@ func (c *common) passphrase(confirm bool) (string, error) {
 	return p, nil
 }
 
-func actor() string {
+func actor() store.Actor {
 	name := "unknown"
 	if u, err := user.Current(); err == nil {
 		name = u.Username
 	}
-	return "cli:" + name
+	return store.CLI(name)
 }
 
 // --- init ---
@@ -205,16 +218,30 @@ func cmdInit(args []string) error {
 	c := newFlags("init", true, false)
 	cn := c.fs.String("name", "mTLS CA", "the CA's common name")
 	days := c.fs.Int("days", 3650, "how long the CA is valid")
-	c.parse(args)
+	c.parseN(args, 0)
 
+	// Everything that can be checked is checked before anything is written.
+	if *days < 1 {
+		return errors.New("-days must be at least 1")
+	}
+	if strings.TrimSpace(*cn) == "" {
+		return errors.New("-name must not be empty")
+	}
 	if err := os.MkdirAll(c.data, 0o700); err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(c.data, store.File)); err == nil {
-		return fmt.Errorf("%s is already initialised", c.data)
-	}
 	if err := os.Chmod(c.data, 0o700); err != nil {
 		return err
+	}
+	lock := filepath.Join(c.data, ".init.lock")
+	lf, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("another init is running in %s (or one crashed: remove %s)", c.data, lock)
+	}
+	lf.Close()
+	defer os.Remove(lock)
+	if _, err := os.Stat(filepath.Join(c.data, store.File)); err == nil {
+		return fmt.Errorf("%s is already initialised", c.data)
 	}
 	pass, err := c.passphrase(true)
 	if err != nil {
@@ -223,28 +250,49 @@ func cmdInit(args []string) error {
 	if len(pass) < minPassphrase {
 		return fmt.Errorf("use a passphrase of at least %d characters", minPassphrase)
 	}
-	authority, err := ca.Create(c.data, *cn, *days, pass)
+
+	// Build everything in a staging directory, then move it in, the database last: the
+	// database is what marks a data directory as initialised, so a crash or an error
+	// leaves at most files a retry replaces.
+	stage, err := os.MkdirTemp(c.data, ".init-")
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(filepath.Join(c.data, store.File), true)
+	defer os.RemoveAll(stage)
+	authority, err := ca.Create(stage, *cn, *days, pass)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	st, err := store.Open(filepath.Join(stage, store.File), true)
+	if err != nil {
+		return err
+	}
 	if err := st.Init(context.Background(), actor()); err != nil {
+		st.Close()
+		return err
+	}
+	if err := st.Close(); err != nil {
 		return err
 	}
 	tok := make([]byte, 32)
-	rand.Read(tok)
-	if err := os.WriteFile(filepath.Join(c.data, tokenFile), []byte("mtls_"+hex.EncodeToString(tok)+"\n"), 0o600); err != nil {
+	if _, err := rand.Read(tok); err != nil {
 		return err
+	}
+	if err := os.WriteFile(filepath.Join(stage, tokenFile), []byte("mtls_"+hex.EncodeToString(tok)+"\n"), 0o600); err != nil {
+		return err
+	}
+	for _, f := range []string{ca.CertFile, ca.KeyFile, tokenFile, store.File} {
+		os.Remove(filepath.Join(c.data, f+"-wal"))
+		os.Remove(filepath.Join(c.data, f+"-shm"))
+		if err := os.Rename(filepath.Join(stage, f), filepath.Join(c.data, f)); err != nil {
+			return err
+		}
 	}
 	fmt.Printf(`Created the CA "%s" (valid until %s) and the user root (group sudo) in %s.
 
 Next:
   1. Issue root's certificate and import the .p12 on your device:
-       mtls cert issue root -label laptop -out root-laptop.p12 -data %s
+       mtls cert issue root -label laptop -data %s
   2. Run the server (see deploy/ for a systemd unit):
        mtls serve -data %s
   3. Build Caddy with the plugin and give it the token from:
@@ -258,7 +306,7 @@ Next:
 func cmdServe(args []string) error {
 	c := newFlags("serve", true, false)
 	listen := c.fs.String("listen", defaultListen, "address to listen on: host:port, or unix:/path/to.sock")
-	c.parse(args)
+	c.parseN(args, 0)
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	if fi, err := os.Stat(c.data); err == nil && fi.Mode().Perm()&0o077 != 0 {
@@ -281,7 +329,11 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := &server.Server{Store: st, CA: authority, Token: strings.TrimSpace(string(tok)), UI: ui, Log: log}
+	token := strings.TrimSpace(string(tok))
+	if len(token) < 32 {
+		return fmt.Errorf("%s is empty or too short; restore it, or write a new random token there and give Caddy the same one", filepath.Join(c.data, tokenFile))
+	}
+	srv := &server.Server{Store: st, CA: authority, Token: token, UI: ui, Log: log}
 	h := srv.Handler()
 
 	ln, err := listenOn(*listen)
@@ -290,7 +342,8 @@ func cmdServe(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go srv.Watch(ctx)
+	watchDone := make(chan struct{})
+	go func() { srv.Watch(ctx); close(watchDone) }() // releases long polls when ctx ends
 
 	hs := &http.Server{
 		Handler:           h,
@@ -300,22 +353,38 @@ func cmdServe(args []string) error {
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		hs.Shutdown(sctx)
+		if err := hs.Shutdown(sctx); err != nil {
+			hs.Close()
+		}
 	}()
 	log.Info("mtls serving", "listen", *listen, "ca", authority.Cert.Subject.CommonName, "version", version)
-	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err = hs.Serve(ln)
+	if !errors.Is(err, http.ErrServerClosed) {
+		stop()
+		<-shutdownDone
+		<-watchDone
 		return err
 	}
+	// Wait for in-flight requests to drain before the deferred store close.
+	<-shutdownDone
+	<-watchDone
 	return nil
 }
 
 func listenOn(addr string) (net.Listener, error) {
 	if path, ok := strings.CutPrefix(addr, "unix:"); ok {
 		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
+			// Only remove a stale socket: if something answers, another server owns it.
+			if conn, err := net.DialTimeout("unix", path, time.Second); err == nil {
+				conn.Close()
+				return nil, fmt.Errorf("another process is serving on %s", path)
+			}
 			os.Remove(path)
 		}
 		ln, err := net.Listen("unix", path)
@@ -356,6 +425,9 @@ func cmdUser(args []string) error {
 	}
 	switch sub {
 	case "list", "ls":
+		if err := need(0); err != nil {
+			return err
+		}
 		users, err := st.Users(ctx)
 		if err != nil {
 			return err
@@ -399,18 +471,14 @@ func cmdUser(args []string) error {
 		}
 		fmt.Printf("added %s (groups: %s)\n", u.Name, dash(strings.Join(u.Groups, ",")))
 	case "groups":
-		if len(pos) != 1 && len(pos) != 2 {
-			return errors.New("user groups NAME a,b,c   (an empty list: \"\")")
+		if len(pos) != 2 {
+			return errors.New("user groups NAME a,b,c   (replaces the list; clear it with \"\")")
 		}
-		list := ""
-		if len(pos) == 2 {
-			list = pos[1]
-		}
-		groups, err := names.ParseGroups(list)
+		groups, err := names.ParseGroups(pos[1])
 		if err != nil {
 			return err
 		}
-		u, err := st.SetGroups(ctx, actor(), pos[0], groups)
+		u, err := st.SetGroups(ctx, actor(), pos[0], groups, nil)
 		if err != nil {
 			return err
 		}
@@ -453,6 +521,9 @@ func cmdCert(args []string) error {
 
 	switch sub {
 	case "list", "ls":
+		if len(pos) != 0 {
+			return errors.New("cert list [-user NAME]")
+		}
 		certs, err := st.Certs(ctx, *userFlag)
 		if err != nil {
 			return err
@@ -465,34 +536,59 @@ func cmdCert(args []string) error {
 		if len(pos) != 1 {
 			return errors.New("cert issue NAME [-label L] [-days N] [-out FILE] [-csr FILE]")
 		}
+		withCSR := *csrFile != ""
 		var csr []byte
-		if *csrFile != "" {
+		if withCSR {
 			if csr, err = os.ReadFile(*csrFile); err != nil {
 				return err
 			}
 		}
-		if _, err := st.User(ctx, pos[0]); err != nil {
+		u, err := st.User(ctx, pos[0])
+		if err != nil {
 			return err
 		}
+		// Reserve the output before issuing, so a name clash can't leave a live
+		// certificate nobody has.
+		ext := ".p12"
+		if withCSR {
+			ext = ".crt"
+		}
+		f, path, err := reserve(*out, u.Name, *label, ext)
+		if err != nil {
+			return err
+		}
+		written := false
+		defer func() {
+			if !written {
+				f.Close()
+				os.Remove(path)
+			}
+		}()
 		authority, err := c.loadCA()
 		if err != nil {
 			return err
 		}
-		res, err := server.Issue(ctx, st, authority, actor(), pos[0], *label, *days, csr, *modern)
+		res, err := server.Issue(ctx, st, authority, actor(), u.Name, *label, *days, withCSR, csr, *modern)
 		if err != nil {
 			return err
-		}
-		path := *out
-		if path == "" {
-			path = res.Filename
 		}
 		data := []byte(res.Cert.PEM)
 		if res.P12 != nil {
 			data = res.P12
 		}
-		if err := writeExclusive(path, data); err != nil {
-			return fmt.Errorf("the certificate %s was issued and recorded, but writing it failed (revoke it): %w", res.Cert.Serial, err)
+		_, werr := f.Write(data)
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
 		}
+		if werr != nil {
+			os.Remove(path)
+			written = true // handled
+			if _, rerr := st.RevokeCert(ctx, actor(), res.Cert.Serial); rerr != nil {
+				return fmt.Errorf("writing %s failed (%v) and revoking the new certificate %s failed too (%v): revoke it", path, werr, res.Cert.Serial, rerr)
+			}
+			return fmt.Errorf("writing %s failed, so the new certificate %s was revoked: %w", path, res.Cert.Serial, werr)
+		}
+		written = true
 		fmt.Printf("issued %s for %s, expires %s\nwrote  %s\n", res.Cert.Serial, res.Cert.Username, res.Cert.NotAfter.Format(time.DateOnly), path)
 		if res.Password != "" {
 			fmt.Printf("p12 password (shown once): %s\n", res.Password)
@@ -517,13 +613,13 @@ func cmdCert(args []string) error {
 func cmdAudit(args []string) error {
 	c := newFlags("audit", false, true)
 	limit := c.fs.Int("limit", 50, "how many entries")
-	c.parse(args)
+	c.parseN(args, 0)
 	st, err := c.open()
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	entries, err := st.Audit(context.Background(), *limit)
+	entries, err := st.Audit(context.Background(), *limit, 0)
 	if err != nil {
 		return err
 	}
@@ -539,7 +635,7 @@ func cmdAudit(args []string) error {
 
 func cmdToken(args []string) error {
 	c := newFlags("caddy-token", false, false)
-	c.parse(args)
+	c.parseN(args, 0)
 	b, err := os.ReadFile(filepath.Join(c.data, tokenFile))
 	if err != nil {
 		return err
@@ -577,17 +673,65 @@ func dash(s string) string {
 	return s
 }
 
-func writeExclusive(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+// reserve creates the output file exclusively (0600): the path given, or
+// <user>[-<label>]<ext> in the current directory, numbered if that exists.
+func reserve(out, username, label, ext string) (*os.File, string, error) {
+	open := func(p string) (*os.File, error) {
+		return os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	}
+	if out != "" {
+		f, err := open(out)
+		return f, out, err
+	}
+	base := username
+	if label != "" {
+		base += "-" + label
+	}
+	for i := 1; i < 100; i++ {
+		p := base + ext
+		if i > 1 {
+			p = fmt.Sprintf("%s-%d%s", base, i, ext)
+		}
+		f, err := open(p)
+		if err == nil {
+			return f, p, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, "", err
+		}
+	}
+	return nil, "", fmt.Errorf("too many %s* files here: pass -out", base)
+}
+
+// --- backup ---
+
+func cmdBackup(args []string) error {
+	c := newFlags("backup", false, false)
+	out := c.fs.String("out", "", "a new directory to write the backup to")
+	c.parseN(args, 0)
+	if *out == "" {
+		return errors.New("backup -out DIR")
+	}
+	st, err := c.open()
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
+	defer st.Close()
+	if err := os.Mkdir(*out, 0o700); err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
+	if err := st.Backup(context.Background(), filepath.Join(*out, store.File)); err != nil {
 		return err
 	}
+	for _, f := range []string{ca.CertFile, ca.KeyFile, tokenFile} {
+		b, err := os.ReadFile(filepath.Join(c.data, f))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(*out, f), b, 0o600); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("backed up %s to %s (the CA key stays encrypted; keep the passphrase elsewhere)\n", c.data, *out)
 	return nil
 }

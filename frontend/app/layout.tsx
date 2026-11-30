@@ -4,11 +4,13 @@ import localFont from "next/font/local"
 import "./globals.css"
 // The panel's own CSS, layered after the kit's (globals.css imports kit.css).
 import "./panel.css"
+import { ThemeColor } from "@/components/kit/theme-color"
 import { ThemeProvider } from "@/components/theme-provider"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import { kitConfig } from "@/kit.config"
+import { themeColorTags } from "@/lib/theme-color"
 
 // Fonts are bundled from npm packages at build time: the page's CSP allows
 // 'self' only, and the build must not need the network.
@@ -33,10 +35,7 @@ export const metadata: Metadata = {
 
 // The browser chrome matches globals.css --background (light / dark).
 export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
-  ],
+  themeColor: themeColorTags(),
 }
 
 /**
@@ -59,6 +58,7 @@ export default function RootLayout({
     >
       <body>
         <ThemeProvider>
+          <ThemeColor />
           <TooltipProvider>
             <Toaster>{children}</Toaster>
           </TooltipProvider>

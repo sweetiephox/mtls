@@ -15,7 +15,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
-import { GroupsInput } from "@/components/mtls/groups-input"
+import { GroupsInput, withPending } from "@/components/mtls/groups-input"
 import { userHref } from "@/lib/entities"
 import { api, messageOf } from "@/lib/mtls-api"
 import { NAME_HINT, nameProblem } from "@/lib/names"
@@ -24,27 +24,35 @@ import { NAME_HINT, nameProblem } from "@/lib/names"
 export function NewUserForm() {
   const [name, setName] = useState("")
   const [groups, setGroups] = useState<string[]>([])
+  // Typed into the groups box but not added yet: part of the form all the same.
+  const [pendingGroup, setPendingGroup] = useState("")
   const [touched, setTouched] = useState(false)
   const [busy, setBusy] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
 
-  const dirty = name !== "" || groups.length > 0
-  const guard = useLeaveGuard(dirty)
+  const dirty = name !== "" || groups.length > 0 || pendingGroup.trim() !== ""
+  // Kept on while the create runs: leaving then asks.
+  const guard = useLeaveGuard(dirty || busy)
   const problem = nameProblem(name)
   const shownProblem = touched ? problem : null
+  const resolved = withPending(groups, pendingGroup)
+  const groupProblem = touched ? resolved.problem : null
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = event.currentTarget
     setTouched(true)
-    if (problem) {
-      document.getElementById("user-name")?.focus()
+    if (problem || resolved.problem) {
+      document.getElementById(problem ? "user-name" : "user-groups")?.focus()
       return
     }
+    // A group still in the box is taken in, never dropped.
+    setGroups(resolved.groups)
+    setPendingGroup("")
     setBusy(true)
     setServerError(null)
     try {
-      const user = await api.createUser(name, groups)
+      const user = await api.createUser(name, resolved.groups)
       toast.add({
         title: "User created",
         description: user.name,
@@ -61,12 +69,20 @@ export function NewUserForm() {
 
   const status = busy
     ? "Creating…"
-    : shownProblem
-      ? "Fix the name."
+    : shownProblem || groupProblem
+      ? shownProblem && groupProblem
+        ? "Fix the name and the group."
+        : shownProblem
+          ? "Fix the name."
+          : "Fix the group, or clear it."
       : "A user can hold any number of certificates."
 
   return (
-    <form onSubmit={submit} noValidate className="grid max-w-3xl gap-8">
+    <form
+      onSubmit={submit}
+      noValidate
+      className="grid max-w-3xl min-w-0 grid-cols-1 gap-8"
+    >
       <FieldGroup>
         <Field data-invalid={shownProblem ? true : undefined}>
           <FieldLabel htmlFor="user-name">Name</FieldLabel>
@@ -104,6 +120,9 @@ export function NewUserForm() {
             id="user-groups"
             value={groups}
             onChange={setGroups}
+            pending={pendingGroup}
+            onPendingChange={setPendingGroup}
+            showProblem={touched}
             disabled={busy}
             describedBy="user-groups-hint"
           />
@@ -127,7 +146,14 @@ export function NewUserForm() {
           Create user
         </Button>
       </FormBar>
-      <LeaveGuardDialog guard={guard} />
+      <LeaveGuardDialog
+        guard={guard}
+        description={
+          busy
+            ? "The user is being created. If you leave now, check the user list before trying again."
+            : undefined
+        }
+      />
     </form>
   )
 }

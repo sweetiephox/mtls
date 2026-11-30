@@ -30,7 +30,7 @@ export function GroupsView() {
   const data = groups.data ?? []
 
   return (
-    <div className="grid gap-6">
+    <div className="grid min-w-0 grid-cols-1 gap-6">
       <PageHeader
         title="Groups"
         description="A group exists while it has members. Add or remove one on a user’s page."
@@ -63,7 +63,9 @@ export function GroupsView() {
             <TableHeader>
               <TableRow className="bg-muted/50">
                 <TableHead>Group</TableHead>
-                <TableHead className="text-right">Members</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">
+                  Members
+                </TableHead>
                 <TableHead className="w-full">Who</TableHead>
               </TableRow>
             </TableHeader>
@@ -74,7 +76,7 @@ export function GroupsView() {
                       <TableCell>
                         <Skeleton className="h-5 w-20" />
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="hidden sm:table-cell">
                         <Skeleton className="ml-auto h-5 w-6" />
                       </TableCell>
                       <TableCell>
@@ -84,27 +86,32 @@ export function GroupsView() {
                   ))
                 : data.map((group) => (
                     <TableRow key={group.name} id={`group-${group.name}`}>
-                      <TableCell className="font-mono font-medium">
+                      <TableCell className="min-w-28 font-mono font-medium wrap-anywhere whitespace-normal">
                         {group.name}
+                        <span className="block font-sans text-xs font-normal text-muted-foreground sm:hidden">
+                          {plural(group.members.length, "member")}
+                        </span>
                       </TableCell>
-                      <TableCell className="text-right tabular-nums">
+                      <TableCell className="hidden text-right tabular-nums sm:table-cell">
                         {num(group.members.length)}
                       </TableCell>
                       <TableCell className="whitespace-normal">
-                        <OverflowList
-                          lines={1}
-                          noun="members"
-                          texts={group.members}
-                        >
-                          {group.members.map((member) => (
-                            <EntityLink
-                              key={member}
-                              to={{ kind: "user", name: member }}
-                            >
-                              {member}
-                            </EntityLink>
-                          ))}
-                        </OverflowList>
+                        <div className="max-w-32 sm:max-w-none">
+                          <OverflowList
+                            lines={1}
+                            noun="members"
+                            texts={group.members}
+                          >
+                            {group.members.map((member) => (
+                              <EntityLink
+                                key={member}
+                                to={{ kind: "user", name: member }}
+                              >
+                                {member}
+                              </EntityLink>
+                            ))}
+                          </OverflowList>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))}

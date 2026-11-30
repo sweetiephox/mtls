@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  XCADDY_VERSION: v0.4.5
+
 jobs:
   go:
     runs-on: ubuntu-latest
@@ -17,20 +20,18 @@ jobs:
           go-version-file: go.mod
       - name: server and CLI
         run: |
-          test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+          test -z "$(gofmt -l cmd internal caddy)" || (gofmt -l cmd internal caddy && exit 1)
           go vet ./...
-          go test ./...
+          go test -race ./...
       - name: caddy plugin
         working-directory: caddy
         run: |
           go vet ./...
-          go test ./...
-      - name: build caddy with the plugin
+          go test -race ./...
+      - name: govulncheck
         run: |
-          go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
-          # not ./caddy: that is the plugin's directory
-          xcaddy build --output "$RUNNER_TEMP/caddy" --with github.com/sweetiephox/mtls/caddy=./caddy
-          "$RUNNER_TEMP/caddy" list-modules | grep -q http.handlers.mtls
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          (cd caddy && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
       - name: agent files match
         run: cmp AGENTS.md CLAUDE.md && cmp AGENTS.md GEMINI.md
 
@@ -47,3 +48,13 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make build
+      - name: panel checks
+        working-directory: frontend
+        run: npm run typecheck && npm run lint && npm test
+      - name: build caddy with the plugin
+        run: |
+          go run github.com/caddyserver/xcaddy/cmd/xcaddy@$XCADDY_VERSION build \
+            --output "$RUNNER_TEMP/caddy" --with github.com/sweetiephox/mtls/caddy=./caddy
+          go run golang.org/x/vuln/cmd/govulncheck@latest -mode binary "$RUNNER_TEMP/caddy"
+      - name: end to end over HTTPS
+        run: scripts/e2e.sh bin/mtls "$RUNNER_TEMP/caddy"

@@ -29,9 +29,11 @@ export function UsersView() {
       {
         accessorKey: "name",
         header: "Name",
-        meta: { hideable: false },
+        meta: { hideable: false, className: "min-w-32 whitespace-normal" },
         cell: ({ row }) => (
-          <span className="font-mono font-medium">{row.original.name}</span>
+          <span className="font-mono font-medium wrap-anywhere">
+            {row.original.name}
+          </span>
         ),
       },
       {
@@ -41,13 +43,17 @@ export function UsersView() {
         enableSorting: false,
         cell: ({ row }) =>
           row.original.groups.length ? (
-            <OverflowList lines={1} noun="groups" texts={row.original.groups}>
-              {row.original.groups.map((group) => (
-                <Tag key={group} mono>
-                  {group}
-                </Tag>
-              ))}
-            </OverflowList>
+            // Phones: a long group squeezes into "+N" (its popover lists
+            // them in full) instead of widening the table.
+            <div className="max-w-36 sm:max-w-md">
+              <OverflowList lines={1} noun="groups" texts={row.original.groups}>
+                {row.original.groups.map((group) => (
+                  <Tag key={group} mono className="max-w-full">
+                    <span className="truncate">{group}</span>
+                  </Tag>
+                ))}
+              </OverflowList>
+            </div>
           ) : (
             <span className="text-muted-foreground">—</span>
           ),
@@ -83,7 +89,7 @@ export function UsersView() {
     : data.length
 
   return (
-    <div className="grid gap-6">
+    <div className="grid min-w-0 grid-cols-1 gap-6">
       <PageHeader
         title="Users"
         description="People and machines that can hold certificates. Groups decide which sites let them in."

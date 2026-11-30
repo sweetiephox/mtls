@@ -1,6 +1,13 @@
 "use client"
 
-import { Children, createContext, useId, useRef, useState } from "react"
+import {
+  Children,
+  createContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react"
 import { ListFilterIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -13,6 +20,12 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import {
+  isBareKey,
+  isTypingTarget,
+  SLASH_INPUT,
+  slashSearchTarget,
+} from "@/lib/shortcuts"
 import { cn } from "@/lib/utils"
 
 /**
@@ -34,6 +47,8 @@ export const FilterSheetContext = createContext(false)
  * "Filters (n)" counts only the filters in the sheet (`fieldsActive`), not
  * the chips beside it. In the sheet, Clear and Done sit above the fields, so
  * a select's list opening downwards never covers them.
+ * On a phone, `/` opens the sheet at its SearchInput when the page has no
+ * search box on screen (lib/shortcuts › `slashSearchTarget`).
  *
  *   <FilterBar active={count} onClear={clear}
  *     primary={<FilterChips … />}>
@@ -61,6 +76,24 @@ export function FilterBar({
 }) {
   const [open, setOpen] = useState(false)
   const title = useRef<HTMLHeadingElement>(null)
+  const opener = useRef<HTMLButtonElement>(null)
+  const fields = useRef<HTMLDivElement>(null)
+  // Opened by `/`: focus goes to the sheet's search box, not its title.
+  const bySlash = useRef(false)
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.repeat || event.isComposing || !isBareKey(event, "/")) return
+      if (event.defaultPrevented || isTypingTarget(document.activeElement))
+        return
+      if (!opener.current || slashSearchTarget() !== opener.current) return
+      event.preventDefault()
+      bySlash.current = true
+      setOpen(true)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [])
   const single = Children.toArray(children).length === 1
   const clear = (className?: string) =>
     onClear ? (
@@ -144,7 +177,13 @@ export function FilterBar({
               the branch, so the first paint is already right. */}
           {single ? null : (
             <div className="flex items-center gap-2 md:hidden">
-              <Button variant="outline" onClick={() => setOpen(true)}>
+              <Button
+                ref={opener}
+                variant="outline"
+                // `/` opens the sheet here when its fields hold the search.
+                data-filter-opener=""
+                onClick={() => setOpen(true)}
+              >
                 <ListFilterIcon data-icon="inline-start" aria-hidden />
                 Filters{fieldsActive > 0 ? ` (${fieldsActive})` : ""}
               </Button>
@@ -154,7 +193,13 @@ export function FilterBar({
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetContent
               side="bottom"
-              initialFocus={title}
+              initialFocus={() => {
+                const search = bySlash.current
+                  ? fields.current?.querySelector<HTMLElement>(SLASH_INPUT)
+                  : null
+                bySlash.current = false
+                return search ?? title.current
+              }}
               className="max-h-[85dvh] overflow-y-auto"
             >
               <SheetHeader>
@@ -180,7 +225,10 @@ export function FilterBar({
                 </Button>
               </SheetFooter>
               {/* Every control full width, segmented items share it. */}
-              <div className="grid gap-4 px-4 pb-4 [&_[data-slot=search-input]]:w-full [&_[data-slot=segmented]]:w-full [&_[data-slot=segmented]>button]:flex-1 [&_[data-slot=select-trigger]]:w-full">
+              <div
+                ref={fields}
+                className="grid gap-4 px-4 pb-4 [&_[data-slot=search-input]]:w-full [&_[data-slot=segmented]]:w-full [&_[data-slot=segmented]>button]:flex-1 [&_[data-slot=select-trigger]]:w-full"
+              >
                 <FilterSheetContext value={true}>{children}</FilterSheetContext>
               </div>
             </SheetContent>

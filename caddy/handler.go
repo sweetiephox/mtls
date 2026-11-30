@@ -27,9 +27,13 @@ func init() {
 type Gate struct {
 	// Groups, when not empty, requires membership in at least one of them.
 	Groups []string `json:"groups,omitempty"`
+	// MatchersRaw limits the gate to matching requests. The handler itself runs on
+	// every request of the site, so identity headers are stripped from the rest too.
+	MatchersRaw caddyhttp.RawMatcherSets `json:"match,omitempty" caddy:"namespace=http.matchers"`
 
-	app *App
-	log *zap.Logger
+	matchers caddyhttp.MatcherSets
+	app      *App
+	log      *zap.Logger
 }
 
 // CaddyModule returns the Caddy module information.
@@ -45,9 +49,25 @@ func (g *Gate) Provision(ctx caddy.Context) error {
 			return fmt.Errorf("mtls: invalid group name %q", grp)
 		}
 	}
+	if g.MatchersRaw != nil {
+		mods, err := ctx.LoadModule(g, "MatchersRaw")
+		if err != nil {
+			return fmt.Errorf("mtls: loading matchers: %w", err)
+		}
+		if err := g.matchers.FromInterface(mods); err != nil {
+			return err
+		}
+	}
 	app, err := mtlsApp(ctx)
 	g.app = app
 	return err
+}
+
+// strip removes everything a client could use to pose as someone.
+func strip(r *http.Request) {
+	for _, h := range []string{HeaderUsername, HeaderGroups, headerToken, headerFingerprint} {
+		r.Header.Del(h)
+	}
 }
 
 func mtlsApp(ctx caddy.Context) (*App, error) {
@@ -63,29 +83,31 @@ func mtlsApp(ctx caddy.Context) (*App, error) {
 
 // identify strips any identity headers the client sent and returns the user behind the
 // connection's client certificate. It writes the refusal itself.
-func identify(app *App, w http.ResponseWriter, r *http.Request) *entry {
-	for _, h := range []string{HeaderUsername, HeaderGroups, headerToken} {
-		r.Header.Del(h)
-	}
+func identify(app *App, w http.ResponseWriter, r *http.Request) (*entry, string) {
+	strip(r)
 	if r.TLS == nil {
 		refuse(w, http.StatusForbidden, "this site needs HTTPS with a client certificate")
-		return nil
+		return nil, ""
 	}
 	if len(r.TLS.PeerCertificates) == 0 {
 		refuse(w, http.StatusForbidden, "this site needs a client certificate; none was presented")
-		return nil
+		return nil, ""
 	}
-	e := app.lookup(r.TLS.PeerCertificates[0].Raw)
+	if app.stale() {
+		refuse(w, http.StatusServiceUnavailable, "access can't be checked right now (the access list is out of date)")
+		return nil, ""
+	}
+	e, fp := app.lookup(r.TLS.PeerCertificates[0].Raw)
 	if e == nil {
 		refuse(w, http.StatusForbidden, "this client certificate is not (or no longer) allowed")
-		return nil
+		return nil, ""
 	}
 	if repl, ok := r.Context().Value(caddy.ReplacerCtxKey).(*caddy.Replacer); ok {
 		repl.Set("mtls.username", e.Username)
 		repl.Set("mtls.groups", e.Header)
 		repl.Set("http.auth.user.id", e.Username) // shows up as user_id in access logs
 	}
-	return e
+	return e, fp
 }
 
 func refuse(w http.ResponseWriter, code int, msg string) {
@@ -98,7 +120,17 @@ func refuse(w http.ResponseWriter, code int, msg string) {
 
 // ServeHTTP implements caddyhttp.MiddlewareHandler.
 func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
-	e := identify(g.app, w, r)
+	if g.matchers != nil {
+		ok, err := g.matchers.AnyMatchWithError(r)
+		if err != nil {
+			return caddyhttp.Error(http.StatusInternalServerError, err)
+		}
+		if !ok {
+			strip(r) // not gated, so never identified
+			return next.ServeHTTP(w, r)
+		}
+	}
+	e, _ := identify(g.app, w, r)
 	if e == nil {
 		return nil
 	}
@@ -159,7 +191,7 @@ func (p *Panel) Provision(ctx caddy.Context) error {
 
 // ServeHTTP implements caddyhttp.MiddlewareHandler. It never calls next.
 func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Handler) error {
-	e := identify(p.app, w, r)
+	e, fp := identify(p.app, w, r)
 	if e == nil {
 		return nil
 	}
@@ -170,6 +202,7 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request, _ caddyhttp.Ha
 	}
 	r.Header.Set(HeaderUsername, e.Username)
 	r.Header.Set(HeaderGroups, e.Header)
+	r.Header.Set(headerFingerprint, fp) // the server resolves the live certificate itself
 	p.proxy.ServeHTTP(w, r)
 	return nil
 }

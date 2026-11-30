@@ -17,8 +17,8 @@
 //		mtls_panel                 # the mtls admin panel
 //	}
 //
-// Behind a gated site every request carries X-mTLS-Username and X-mTLS-Groups
-// ("a,b,c"); the same values arrive from clients never.
+// On a host that uses `mtls`, identity headers sent by clients are always removed;
+// requests the gate lets through carry X-mTLS-Username and X-mTLS-Groups ("a,b,c").
 package mtls
 
 import (
@@ -35,7 +35,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,9 +51,12 @@ func init() {
 // Header names. Go canonicalises them (X-Mtls-Username); HTTP header names are
 // case-insensitive, so services may read either spelling.
 const (
-	HeaderUsername = "X-mTLS-Username"
-	HeaderGroups   = "X-mTLS-Groups"
-	headerToken    = "X-Mtls-Proxy-Token"
+	HeaderUsername    = "X-mTLS-Username"
+	HeaderGroups      = "X-mTLS-Groups"
+	headerToken       = "X-Mtls-Proxy-Token"
+	headerFingerprint = "X-Mtls-Fingerprint"
+	// maxFeed matches the server's limit (internal/server.MaxFeed).
+	maxFeed = 32 << 20
 )
 
 // App holds the connection to the mtls server and the current access list. Configure
@@ -68,6 +70,10 @@ type App struct {
 	TokenFile string `json:"token_file,omitempty"`
 	// CAFile is the CA certificate, if you'd rather not fetch it from the server.
 	CAFile string `json:"ca_file,omitempty"`
+	// MaxStale, when set, is how long Caddy keeps using its last access list while the
+	// feed is failing; after that every gated request is refused (fail closed). Zero
+	// keeps the last list until the feed recovers.
+	MaxStale caddy.Duration `json:"max_stale,omitempty"`
 
 	base      *url.URL
 	transport *http.Transport
@@ -76,6 +82,7 @@ type App struct {
 	caPEM     string
 	caPool    *x509.CertPool
 	state     atomic.Pointer[accessState]
+	lastOK    atomic.Int64 // unix nanoseconds of the last good answer from the feed
 	log       *zap.Logger
 	cancel    context.CancelFunc
 	done      chan struct{}
@@ -94,15 +101,16 @@ type entry struct {
 }
 
 type accessState struct {
-	version int64
-	byFP    map[string]*entry
+	snapshot string
+	byFP     map[string]*entry
 }
 
 // wire format of GET /caddy/v1/state
 type wireState struct {
-	Version int64  `json:"version"`
-	CA      string `json:"ca"`
-	Entries []struct {
+	Version  int64  `json:"version"`
+	Snapshot string `json:"snapshot"`
+	CA       string `json:"ca"`
+	Entries  []struct {
 		Fingerprint string   `json:"fingerprint"`
 		Username    string   `json:"username"`
 		Groups      []string `json:"groups"`
@@ -124,16 +132,21 @@ func (a *App) Provision(ctx caddy.Context) error {
 	if err := a.setupTransport(); err != nil {
 		return err
 	}
-	a.token = a.Token
+	// {env.NAME} (and other global placeholders) resolve here; Caddyfile {$NAME} already did.
+	repl := caddy.NewReplacer()
+	a.token = strings.TrimSpace(repl.ReplaceKnown(a.Token, ""))
 	if a.TokenFile != "" {
-		b, err := os.ReadFile(a.TokenFile)
+		b, err := os.ReadFile(repl.ReplaceKnown(a.TokenFile, ""))
 		if err != nil {
 			return fmt.Errorf("mtls: token_file: %w", err)
 		}
 		a.token = strings.TrimSpace(string(b))
 	}
 	if a.token == "" {
-		return errors.New("mtls: `token` or `token_file` is required")
+		return errors.New("mtls: `token` or `token_file` is required (an {env.*} placeholder may have resolved to nothing)")
+	}
+	if strings.ContainsAny(a.token, "{}") {
+		return errors.New("mtls: the token contains an unresolved placeholder")
 	}
 	if a.CAFile != "" {
 		b, err := os.ReadFile(a.CAFile)
@@ -144,25 +157,30 @@ func (a *App) Provision(ctx caddy.Context) error {
 			return err
 		}
 	}
-	a.state.Store(&accessState{version: -1, byFP: map[string]*entry{}})
+	a.state.Store(&accessState{byFP: map[string]*entry{}})
 
-	// The cache keeps sites working when Caddy starts while the server is down.
+	// Start from the server's current list when it answers; the cache only keeps sites
+	// working when Caddy starts while the server is down.
 	sum := hashString(a.Server)
 	a.cachePath = filepath.Join(caddy.AppDataDir(), "mtls", "state-"+sum[:12]+".json")
+	fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, ferr := a.fetch(fctx, "")
+	if ferr == nil {
+		return nil
+	}
 	if b, err := os.ReadFile(a.cachePath); err == nil {
 		if err := a.apply(b, false); err != nil {
 			a.log.Warn("ignoring the cached access list", zap.Error(err))
+		} else {
+			if fi, err := os.Stat(a.cachePath); err == nil {
+				a.lastOK.Store(fi.ModTime().UnixNano())
+			}
+			a.log.Warn("mtls server unreachable; starting from the cached access list", zap.Error(ferr))
+			return nil
 		}
 	}
-	// The TLS client-auth pool needs the CA now: fetch once if nothing gave it.
-	if a.caPool == nil {
-		fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		if _, err := a.fetch(fctx, -1); err != nil {
-			return fmt.Errorf("mtls: no cached state and the server is unreachable (%v); start the mtls server or set ca_file", err)
-		}
-	}
-	return nil
+	return fmt.Errorf("mtls: the server is unreachable (%v) and there is no usable cached list; start the mtls server", ferr)
 }
 
 func (a *App) setupTransport() error {
@@ -210,7 +228,7 @@ func (a *App) follow(ctx context.Context) {
 	backoff := time.Second
 	failing := false
 	for ctx.Err() == nil {
-		_, err := a.fetch(ctx, a.state.Load().version)
+		_, err := a.fetch(ctx, a.state.Load().snapshot)
 		if err == nil {
 			if failing {
 				a.log.Info("access list feed restored")
@@ -235,35 +253,59 @@ func (a *App) follow(ctx context.Context) {
 }
 
 // fetch long-polls the server once. It reports whether the state changed.
-func (a *App) fetch(ctx context.Context, since int64) (bool, error) {
+func (a *App) fetch(ctx context.Context, since string) (bool, error) {
 	u := *a.base
 	u.Path += "/caddy/v1/state"
-	u.RawQuery = "since=" + strconv.FormatInt(since, 10)
+	u.RawQuery = url.Values{"since": {since}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return false, err
 	}
 	req.Header.Set(headerToken, a.token)
-	resp, err := (&http.Client{Transport: a.transport, Timeout: 45 * time.Second}).Do(req)
+	client := &http.Client{
+		Transport: a.transport,
+		Timeout:   45 * time.Second,
+		// Never follow a redirect: it would carry the token somewhere else.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false, err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusNoContent:
+		a.markOK()
 		return false, nil
 	case http.StatusOK:
 	default:
 		return false, fmt.Errorf("server answered %s", resp.Status)
 	}
 	var buf strings.Builder
-	if _, err := ioCopyLimit(&buf, resp.Body, 32<<20); err != nil {
+	if _, err := ioCopyLimit(&buf, resp.Body, maxFeed); err != nil {
 		return false, err
 	}
 	if err := a.apply([]byte(buf.String()), true); err != nil {
 		return false, err
 	}
+	a.markOK()
 	return true, nil
+}
+
+func (a *App) markOK() {
+	now := time.Now()
+	a.lastOK.Store(now.UnixNano())
+	if a.cachePath != "" {
+		os.Chtimes(a.cachePath, now, now) // the cache's age is the list's age
+	}
+}
+
+// stale reports whether the list is older than MaxStale allows.
+func (a *App) stale() bool {
+	if a.MaxStale <= 0 {
+		return false
+	}
+	return time.Since(time.Unix(0, a.lastOK.Load())) > time.Duration(a.MaxStale)
 }
 
 var cacheMu sync.Mutex
@@ -274,7 +316,7 @@ func (a *App) apply(b []byte, persist bool) error {
 	if err := json.Unmarshal(b, &w); err != nil {
 		return fmt.Errorf("decoding the access list: %w", err)
 	}
-	st := &accessState{version: w.Version, byFP: make(map[string]*entry, len(w.Entries))}
+	st := &accessState{byFP: make(map[string]*entry, len(w.Entries))}
 	for _, e := range w.Entries {
 		if !fpRe.MatchString(e.Fingerprint) || !nameRe.MatchString(e.Username) {
 			return fmt.Errorf("access list: invalid entry %q/%q", e.Fingerprint, e.Username)
@@ -298,9 +340,12 @@ func (a *App) apply(b []byte, persist bool) error {
 			return err
 		}
 		a.caPEM, a.caPool = w.CA, pool
-	} else if strings.TrimSpace(w.CA) != strings.TrimSpace(a.caPEM) && a.CAFile == "" {
-		a.log.Error("the mtls server's CA changed; reload Caddy to trust the new CA")
+	} else if a.CAFile == "" && strings.TrimSpace(w.CA) != strings.TrimSpace(a.caPEM) {
+		// The TLS trust pool is fixed until a reload: installing a list for another CA
+		// would pair the old trust with new permissions.
+		return errors.New("the mtls server's CA changed; reload Caddy to switch to it (keeping the current list until then)")
 	}
+	st.snapshot = w.Snapshot
 	a.state.Store(st)
 	if persist {
 		cacheMu.Lock()
@@ -347,14 +392,15 @@ func parseCA(p string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// lookup returns the user behind a client certificate (DER), or nil.
-func (a *App) lookup(der []byte) *entry {
+// lookup returns the user behind a client certificate (DER) and its fingerprint, or nil.
+func (a *App) lookup(der []byte) (*entry, string) {
 	sum := sha256Sum(der)
-	e := a.state.Load().byFP[hex.EncodeToString(sum[:])]
+	fp := hex.EncodeToString(sum[:])
+	e := a.state.Load().byFP[fp]
 	if e == nil || time.Now().After(e.NotAfter) {
-		return nil
+		return nil, fp
 	}
-	return e
+	return e, fp
 }
 
 var (

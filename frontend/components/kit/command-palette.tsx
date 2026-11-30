@@ -14,7 +14,12 @@ import {
 } from "@/components/ui/dialog"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { onOpenPalette, type PaletteEntry } from "@/lib/commands"
-import { isBareKey, isPaletteShortcut, isTypingTarget } from "@/lib/shortcuts"
+import {
+  isBareKey,
+  isPaletteShortcut,
+  isTypingTarget,
+  slashSearchTarget,
+} from "@/lib/shortcuts"
 
 const loadBody = () => import("./command-palette-body")
 
@@ -93,7 +98,8 @@ export function CommandPalette({
         isTypingTarget(document.activeElement)
       )
         return
-      if (document.querySelector("[data-slot=search-input] input")) return
+      // A search box on screen, or a phone filter sheet holding one, takes it.
+      if (slashSearchTarget()) return
       event.preventDefault()
       setOpen(true)
     }

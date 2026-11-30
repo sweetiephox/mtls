@@ -104,11 +104,14 @@ export function Freshness({
             ? "loading…"
             : `updated ${age(seconds)} ago`}
       </span>
-      {/* Announce arrivals and failures, not the per-second tick. */}
+      {/* Announce arrivals and failures, not the per-second tick. The time
+          waits for hydration (`now` is 0 in the server render, as is the
+          visible age): a seed without a read time is stamped with the
+          mount, which differs between the server and the browser. */}
       <span className="sr-only" aria-live="polite">
         {failed
           ? "Update failed; the data shown is older."
-          : updatedAt
+          : updatedAt && now
             ? `Data refreshed at ${new Date(updatedAt).toISOString().slice(11, 19)} UTC`
             : ""}
       </span>

@@ -9,35 +9,34 @@ import { LinkButton } from "@/components/kit/link-button"
 import { PageHeader, Section } from "@/components/kit/page-header"
 import { Stat, StatGrid } from "@/components/kit/stat"
 import { ErrorState } from "@/components/kit/states"
+import { useNow } from "@/components/kit/panel-context"
+import { StatusBadge } from "@/components/kit/status-badge"
 import { Time } from "@/components/kit/time"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AuditTable } from "@/components/mtls/audit-table"
+import {
+  FeedWarning,
+  REVOCATION_TIMING,
+  feedHealth,
+  useOverview,
+} from "@/components/mtls/feed-status"
 import { usePoll } from "@/hooks/use-poll"
 import { saveFile, shortHex } from "@/lib/download"
 import { num } from "@/lib/format"
 import { api } from "@/lib/mtls-api"
+import { FEED_STATUS } from "@/lib/statuses"
 
 const POLL = { every: 30_000 }
 
-type Counts = { users: number; live: number; groups: number }
-
-/** Counts, the CA and the latest audit entries. */
+/** Counts (served as counts: no lists), Caddy's feed, the CA and the latest audit entries. */
 export function OverviewView() {
-  const counts = usePoll<Counts>(async (signal) => {
-    const [users, certs, groups] = await Promise.all([
-      api.users(signal),
-      api.certs(undefined, signal),
-      api.groups(signal),
-    ])
-    return {
-      users: users.length,
-      live: certs.filter((c) => c.status === "live").length,
-      groups: groups.length,
-    }
-  }, POLL)
+  const counts = useOverview()
   const ca = usePoll((signal) => api.ca(signal), POLL)
-  const audit = usePoll((signal) => api.audit(8, signal), POLL)
+  const audit = usePoll((signal) => api.audit({ limit: 8 }, signal), POLL)
+  const now = useNow()
+  const lastPoll = counts.data?.feed_last_poll_at
+  const health = feedHealth(lastPoll, now)
 
   const reload = () => {
     counts.reload()
@@ -79,7 +78,7 @@ export function OverviewView() {
         />
         <Stat
           label="Live certificates"
-          value={value(counts.data?.live)}
+          value={value(counts.data?.live_certs)}
           href="/certs?status=live"
           hrefLabel="Open live certificates"
         />
@@ -90,6 +89,48 @@ export function OverviewView() {
           hrefLabel="Open groups"
         />
       </StatGrid>
+
+      <Section
+        id="feed"
+        title="Caddy access list"
+        description={REVOCATION_TIMING}
+      >
+        <FeedWarning overview={counts} />
+        <Facts
+          items={[
+            {
+              label: "Caddy last polled",
+              value:
+                lastPoll === undefined ? (
+                  <Skeleton className="h-5 w-24" />
+                ) : lastPoll === null ? (
+                  "never, since mtls started"
+                ) : (
+                  <Time iso={lastPoll} mode="ago" />
+                ),
+            },
+            {
+              label: "Feed",
+              value:
+                health === "unknown" ? (
+                  counts.error ? (
+                    "—"
+                  ) : (
+                    <Skeleton className="h-5 w-16" />
+                  )
+                ) : (
+                  <StatusBadge look={FEED_STATUS[health]} />
+                ),
+              hint:
+                health === "healthy"
+                  ? "Revocations reach Caddy within seconds."
+                  : health === "unknown"
+                    ? undefined
+                    : "Caddy keeps its last access list until it polls again.",
+            },
+          ]}
+        />
+      </Section>
 
       <Section
         id="ca"

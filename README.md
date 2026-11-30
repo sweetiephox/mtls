@@ -47,12 +47,14 @@ the request is refused.
   the CA, then looks the fingerprint up in the access list it holds in memory. A
   certificate that isn't on the list (revoked, expired, or signed by anything else) gets
   nothing.
-- **Changes are live.** Revoking a certificate, deleting a user or changing groups reaches
-  Caddy in about a second, and applies to connections that are already open. Groups belong
-  to the user, not the certificate, so changing them needs no reissue.
-- **Names** (users, groups, certificate labels) are 1–64 characters of `A-Z a-z 0-9 -`,
-  starting with a letter or digit, unique regardless of case. So the groups header is
-  always a plain comma-separated list.
+- **Changes are live.** While the feed between the server and Caddy is healthy, revoking a
+  certificate, deleting a user or changing groups reaches Caddy in about a second, and
+  applies to connections that are already open. Groups belong to the user, not the
+  certificate, so changing them needs no reissue.
+- **Names** (users, groups) are 1–64 characters of `A-Z a-z 0-9 -`, starting with a letter
+  or digit, unique regardless of case. So the groups header is always a plain
+  comma-separated list. Certificate labels follow the same characters but are only
+  descriptive (two certificates may share one).
 
 ## Install
 
@@ -91,7 +93,7 @@ years), encrypts the CA's private key with that passphrase, creates the user `ro
 on macOS, Settings › install profile on iOS, the browser's certificate settings elsewhere):
 
 ```bash
-sudo -u mtls mtls cert issue root -label laptop -out /tmp/root-laptop.p12 -data /var/lib/mtls
+cd /tmp && sudo -u mtls mtls cert issue root -label laptop -data /var/lib/mtls   # writes root-laptop.p12
 # prints the .p12's one-time password
 ```
 
@@ -149,14 +151,17 @@ Global options:
 | Option | |
 |---|---|
 | `server` | Where `mtls serve` listens: `http://127.0.0.1:7443`, or `unix//run/mtls/mtls.sock`. |
-| `token_file` / `token` | The token from `mtls caddy-token`. Prefer the file, or `token {env.MTLS_TOKEN}`. |
+| `token_file` / `token` | The token from `mtls caddy-token`. Prefer the file; `token {env.MTLS_TOKEN}` also works. |
 | `ca_file` | Optional. The CA certificate, if you'd rather not fetch it from the server. |
+| `max_stale` | Optional, e.g. `1h`. How long Caddy may keep using its last access list while the server is unreachable; after that, gated requests get a 503 (fail closed). Unset: keep it until the server is back. |
 
 Behind a gated site:
 
-- `X-mTLS-Username` and `X-mTLS-Groups` are always set by Caddy. Anything the client sent
-  under those names is dropped first. HTTP header names are case-insensitive, so your app may
-  see them as `X-Mtls-Username`.
+- On every request to a host that uses `mtls`, Caddy first drops anything the client sent
+  as `X-mTLS-*`. `X-mTLS-Username` and `X-mTLS-Groups` are then set only on requests the
+  gate checked and let through; with a matcher (`mtls /admin/*`), requests outside it reach
+  your app without them. HTTP header names are case-insensitive, so your app may see them
+  as `X-Mtls-Username`.
 - The placeholders `{mtls.username}` and `{mtls.groups}` are available to later directives,
   and access logs show the user as `user_id`.
 - Refusals are a plain-text `403` that says why: no certificate, unknown certificate, or not
@@ -169,9 +174,10 @@ Things to know:
   misplace it, it fails closed: every request gets a 403.
 - **Only trust the headers on sites that use `mtls`.** On a site without it, Caddy passes
   client headers through like any other header.
-- Caddy keeps the last access list it received (in its data directory), so it starts and
-  keeps working while the mtls server is down. Nothing can be revoked until the server is
-  back.
+- On start Caddy fetches the current list from the server. If the server is down, it uses
+  the last list it saved (in its data directory) and keeps working; nothing can be revoked
+  until the server is back, and `max_stale` bounds how long that lasts. The panel's
+  overview shows when Caddy last polled.
 - The plugin sets the client-auth mode to *verify if given*, so a browser without a
   certificate gets a readable 403 instead of a handshake error. Certificates from any other
   CA fail the handshake.
@@ -186,22 +192,25 @@ password, and forgets it.
 ### The CLI
 
 The CLI works directly on the data directory (run it as the `mtls` user) and doesn't need
-the server to be running. Changes reach Caddy through the server within a second.
+the server to be running. Changes reach Caddy through the server within a second. It is
+also the way back in: if root's last certificate expires or is revoked, `mtls cert issue
+root` on the server gives you a new one.
 
 ```bash
 mtls user list
 mtls user add alice -groups dev,ops
-mtls user groups alice dev,ops,oncall      # replaces the list; "" clears it
+mtls user groups alice dev,ops,oncall      # replaces the list; clear it with ""
 mtls user show alice
 mtls user del alice                         # her certificates go with her
 
-mtls cert issue alice -label phone          # writes alice-phone.p12, prints its password
+mtls cert issue alice -label phone          # writes alice-phone.p12 (or -2, -3...), prints its password
 mtls cert issue alice -csr alice.csr -out alice.crt   # sign a CSR: the key never leaves her device
 mtls cert issue alice -label laptop -days 90 -modern  # AES-256 .p12 (default is 3DES, for macOS/iOS)
 mtls cert list [-user alice]
 mtls cert revoke <serial>
 
 mtls audit
+mtls backup -out /root/mtls-backup-$(date +%F)   # consistent while the server runs
 mtls caddy-token
 ```
 
@@ -209,6 +218,23 @@ Every command takes `-data DIR` (default `$MTLS_DATA`, else `/var/lib/mtls`) and
 commands take `-json`. Commands that need the CA key (`serve`, `cert issue`) read the
 passphrase from `-passphrase-file`, `$MTLS_PASSPHRASE_FILE`,
 `$CREDENTIALS_DIRECTORY/mtls-passphrase`, or the terminal.
+
+## Operations
+
+- **Backups:** `mtls backup -out DIR` writes a consistent copy (SQLite `VACUUM INTO`, safe
+  while the server runs) plus the CA certificate, the encrypted CA key and the token. Don't
+  copy `mtls.db` by hand while the server runs: its recent writes live in `mtls.db-wal`.
+  Keep the passphrase somewhere else. A restore is the directory put back with `mtls`
+  ownership and mode 0700; Caddy picks the restored list up on its next poll.
+- **A new CA** (a fresh `init`) means new certificates for everyone. Caddy refuses to
+  install a list from a different CA while it runs (it keeps the old one and logs why);
+  reload Caddy once the server runs the new CA.
+- **Unix socket:** `mtls serve -listen unix:/run/mtls/mtls.sock` creates the socket 0660
+  with the `mtls` group, so add the caddy user to that group (and give `/run/mtls` group
+  access, e.g. `RuntimeDirectory=mtls` + `RuntimeDirectoryMode=0750` in the unit). It
+  refuses to start if another server already answers on that path.
+- **Health:** `GET /healthz` is liveness, `GET /readyz` says whether the access list can be
+  built right now.
 
 ## Security notes
 
@@ -234,6 +260,10 @@ passphrase from `-passphrase-file`, `$MTLS_PASSPHRASE_FILE`,
 - **The `.p12` defaults to 3DES/SHA-1**, because that's what macOS Keychain and iOS import.
   The password is a random 24-character string and the file only carries the key to its
   device. Use `-modern` (or the panel's option) for AES-256.
+- **The panel re-checks everything itself.** The plugin forwards the client certificate's
+  fingerprint; the server resolves it against its own database on every request and again
+  inside every write, so a revoked certificate or a deleted user loses the panel at once,
+  even if Caddy's list is a moment old.
 - **Long-lived connections** (WebSockets, streams) that are already open survive a
   revocation until they reconnect. Every new request is checked.
 
@@ -242,6 +272,7 @@ passphrase from `-passphrase-file`, `$MTLS_PASSPHRASE_FILE`,
 ```bash
 make build      # panel + binary
 make test       # Go tests for the server and the plugin
+scripts/e2e.sh bin/mtls ./caddy   # end to end over HTTPS with a Caddy built by xcaddy
 cd frontend && npm run dev   # the panel alone (see frontend/README.md)
 ```
 
@@ -256,6 +287,7 @@ cd frontend && npm run dev   # the panel alone (see frontend/README.md)
 | `frontend/` | the panel (Next.js static export, built on [ui-kit](https://github.com/sweetiephox/ui-kit)) |
 | `docs/api.md` | the HTTP API |
 | `deploy/` | systemd unit, example Caddyfile |
+| `scripts/e2e.sh` | the end-to-end test CI runs |
 
 ## License
 

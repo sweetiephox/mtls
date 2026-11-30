@@ -13,7 +13,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import type { ColumnVisibility } from "@/hooks/use-column-visibility"
+import {
+  shownFromLabel,
+  type ColumnVisibility,
+} from "@/hooks/use-column-visibility"
 import { cn } from "@/lib/utils"
 
 /**
@@ -24,6 +27,9 @@ import { cn } from "@/lib/utils"
  *
  * It hides a column everywhere. A column that is also hidden by width
  * (`hidden md:table-cell`) keeps that: ticked, it still only shows from md.
+ * The menu tells the truth about it: below that width the item says "Shown
+ * from 768px wide" and the opener counts it with the hidden ones, so the
+ * menu, its count and the table agree.
  */
 export function ColumnsMenu({
   visibility,
@@ -32,7 +38,8 @@ export function ColumnsMenu({
   visibility: ColumnVisibility
   className?: string
 }) {
-  const hiddenCount = visibility.hidden.size
+  const byWidth = visibility.hiddenByWidth
+  const hiddenCount = visibility.hidden.size + (byWidth?.size ?? 0)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -61,19 +68,34 @@ export function ColumnsMenu({
       <DropdownMenuContent align="end" className="w-52">
         <DropdownMenuGroup>
           <DropdownMenuLabel>Show columns</DropdownMenuLabel>
-          {visibility.columns.map((column) => (
-            <DropdownMenuCheckboxItem
-              key={column.id}
-              checked={visibility.isVisible(column.id)}
-              disabled={column.hideable === false}
-              closeOnClick={false}
-              onCheckedChange={(checked) =>
-                visibility.setVisible(column.id, checked)
-              }
-            >
-              {column.label}
-            </DropdownMenuCheckboxItem>
-          ))}
+          {visibility.columns.map((column) => {
+            const narrow =
+              column.shownFrom && byWidth?.has(column.id)
+                ? shownFromLabel(column.shownFrom)
+                : null
+            return (
+              <DropdownMenuCheckboxItem
+                key={column.id}
+                checked={visibility.isVisible(column.id)}
+                disabled={column.hideable === false}
+                closeOnClick={false}
+                onCheckedChange={(checked) =>
+                  visibility.setVisible(column.id, checked)
+                }
+              >
+                {narrow ? (
+                  <span className="grid min-w-0">
+                    <span>{column.label}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {narrow}
+                    </span>
+                  </span>
+                ) : (
+                  column.label
+                )}
+              </DropdownMenuCheckboxItem>
+            )
+          })}
         </DropdownMenuGroup>
         {visibility.customised ? (
           <>

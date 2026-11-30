@@ -33,22 +33,28 @@ This Next.js version differs from older ones: read `node_modules/next/dist/docs/
 
 The API needs the Caddy token and an identity on every request, which a browser can't add.
 `scripts/dev-proxy.mjs` stands in for Caddy's `mtls_panel` site on `127.0.0.1`: it adds the
-token and a fixed username, takes `/api` from `mtls serve` and pages from `next dev`.
-Whoever reaches its port is that user, so never expose it.
+token and a fixed certificate fingerprint (the identity Caddy forwards), takes `/api` from
+`mtls serve` and pages from `next dev`. Whoever reaches its port is that certificate's user,
+so never expose it.
 
 ```bash
 # a local mtls (see the root README for init), e.g. on 127.0.0.1:17443
 MTLS_DATA=<data dir> MTLS_PASSPHRASE_FILE=<file> mtls serve -listen 127.0.0.1:17443
 mtls caddy-token -data <data dir> > <token file>
 
+mtls cert issue root -label dev -data <data dir> -out <p12 file>   # if root has no live certificate
+mtls cert list -user root -json -data <data dir>                   # copy a live one's "fingerprint"
+
 npm ci
 npm run dev                               # next dev on :3000
 MTLS_SERVER=http://127.0.0.1:17443 MTLS_TOKEN_FILE=<token file> \
+  MTLS_DEV_FINGERPRINT=<fingerprint> \
   PANEL_DEV_URL=http://127.0.0.1:3000 npm run proxy   # open http://127.0.0.1:3001
 ```
 
-`MTLS_DEV_USER` (default `root`) picks the identity; a user outside `sudo` sees the "only
-members of sudo" screen. Leave `PANEL_DEV_URL` out to look at the panel embedded in the
+`MTLS_DEV_FINGERPRINT` picks the identity: the user owning that live certificate. A user
+outside `sudo` sees the "only members of sudo" screen; a revoked or expired certificate
+gets 403. Leave `PANEL_DEV_URL` out to look at the panel embedded in the
 binary instead of `next dev`.
 
 ## Checks
@@ -58,4 +64,5 @@ npm run typecheck && npm run lint && npm test && npm run build
 ```
 
 `tests/` holds the kit's design-rule tests (no clickable text, no native selects, …), which
-apply to the panel's own code too.
+apply to the panel's own code too, and the panel's own: the one-time credential handoff
+(`issue-handoff`) and the group editor (`groups-input`). CI runs all four checks.

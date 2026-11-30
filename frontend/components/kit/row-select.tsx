@@ -24,6 +24,7 @@ export function SelectRowCheckbox({
   id,
   order,
   label,
+  disabled = false,
 }: {
   selection: RowSelection
   id: string
@@ -31,6 +32,8 @@ export function SelectRowCheckbox({
   order: readonly string[]
   /** "Select ams-edge-01". */
   label: string
+  /** The row is from a previous result (ListTable `stale`): not selectable. */
+  disabled?: boolean
 }) {
   // Pointer-down and key-down come before the toggle, so Shift is known
   // whichever event Base UI reports the change with.
@@ -39,6 +42,7 @@ export function SelectRowCheckbox({
     <Checkbox
       aria-label={label}
       checked={selection.isSelected(id)}
+      disabled={disabled}
       onPointerDown={(event) => {
         shift.current = event.shiftKey
       }}
@@ -90,11 +94,14 @@ export function SelectAllCheckbox({
   selection,
   pageIds,
   label = "Select all rows on this page",
+  disabled = false,
   className,
 }: {
   selection: RowSelection
   pageIds: readonly string[]
   label?: string
+  /** The rows are from a previous result (ListTable `stale`). */
+  disabled?: boolean
   className?: string
 }) {
   const state = selection.pageState(pageIds)
@@ -103,7 +110,7 @@ export function SelectAllCheckbox({
       aria-label={label}
       checked={state === "all"}
       indeterminate={state === "some"}
-      disabled={pageIds.length === 0}
+      disabled={disabled || pageIds.length === 0}
       className={className}
       onCheckedChange={() => selection.togglePage(pageIds)}
     />
@@ -114,15 +121,21 @@ export function SelectAllCheckbox({
 export function SelectHead({
   selection,
   pageIds,
+  disabled,
   className,
 }: {
   selection: RowSelection
   pageIds: readonly string[]
+  disabled?: boolean
   className?: string
 }) {
   return (
     <TableHead className={cn("w-10 pr-0 [&>*]:align-middle", className)}>
-      <SelectAllCheckbox selection={selection} pageIds={pageIds} />
+      <SelectAllCheckbox
+        selection={selection}
+        pageIds={pageIds}
+        disabled={disabled}
+      />
     </TableHead>
   )
 }
@@ -133,6 +146,7 @@ export function SelectCell(props: {
   id: string
   order: readonly string[]
   label: string
+  disabled?: boolean
 }) {
   return (
     <TableCell className="w-10 pr-0">

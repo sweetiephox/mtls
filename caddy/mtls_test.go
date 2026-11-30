@@ -140,8 +140,7 @@ c.example {
 	s := string(out)
 	for _, want := range []string{
 		`"handler":"mtls"}`,
-		`"groups":["editors","Ops"],"handler":"mtls"`,
-		`"path":["/admin/*"]`,
+		`"groups":["editors","Ops"],"handler":"mtls","match":[{"path":["/admin/*"]}]`,
 		`"handler":"mtls_panel"`,
 		`"client_authentication":{"ca":{"provider":"mtls"},"mode":"verify_if_given"}`,
 		`"sni":["a.example","b.example","c.example"]`,
@@ -170,5 +169,106 @@ func TestCaddyfile(t *testing.T) {
 	_ = v
 	if _, err := parseGlobal(caddyfile.NewTestDispenser(`mtls { bogus x }`), nil); err == nil {
 		t.Fatal("unknown option accepted")
+	}
+}
+
+func TestMatcherStripsUngatedRequests(t *testing.T) {
+	_, caPEM := selfSigned(t, true)
+	leaf, _ := selfSigned(t, false)
+	a := newApp(t, leaf, caPEM)
+	g := &Gate{app: a, matchers: caddyhttp.MatcherSets{caddyhttp.MatcherSet{caddyhttp.MatchPath{"/admin/*"}}}}
+	var seen http.Header
+	next := caddyhttp.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error { seen = r.Header.Clone(); return nil })
+	withRepl := func(r *http.Request) *http.Request {
+		return r.WithContext(context.WithValue(r.Context(), caddy.ReplacerCtxKey, caddy.NewReplacer()))
+	}
+	req := withRepl(httptest.NewRequest("GET", "https://blog.example/public", nil))
+	req.Header.Set("X-mTLS-Username", "root")
+	req.Header.Set("X-Mtls-Fingerprint", strings.Repeat("a", 64))
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, req, next)
+	if seen == nil || seen.Get(HeaderUsername) != "" || seen.Get(headerFingerprint) != "" {
+		t.Fatalf("public path: passed=%v headers=%v", seen != nil, seen)
+	}
+	req = withRepl(httptest.NewRequest("GET", "https://blog.example/admin/x", nil))
+	req.TLS = &tls.ConnectionState{}
+	w = httptest.NewRecorder()
+	seen = nil
+	g.ServeHTTP(w, req, next)
+	if seen != nil || w.Code != 403 {
+		t.Fatalf("gated path without a certificate: %d", w.Code)
+	}
+}
+
+func TestFeedClient(t *testing.T) {
+	_, caPEM := selfSigned(t, true)
+	other, otherPEM := selfSigned(t, true)
+	_ = other
+	leaf, _ := selfSigned(t, false)
+	sum := sha256Sum(leaf.Raw)
+	doc := func(ca string) []byte {
+		b, _ := json.Marshal(map[string]any{"version": 1, "snapshot": "s1", "ca": ca, "entries": []map[string]any{{
+			"fingerprint": hex.EncodeToString(sum[:]), "username": "alice", "groups": []string{},
+			"not_after": time.Now().Add(time.Hour).Unix()}}})
+		return b
+	}
+	var gotToken, gotSince string
+	redirect := false
+	caNow := caPEM
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken, gotSince = r.Header.Get(headerToken), r.URL.Query().Get("since")
+		if redirect {
+			http.Redirect(w, r, "http://elsewhere.example/steal", http.StatusFound)
+			return
+		}
+		w.Write(doc(caNow))
+	}))
+	defer srv.Close()
+
+	a := &App{Server: srv.URL, token: "tok", log: zap.NewNop(), cachePath: t.TempDir() + "/state.json"}
+	if err := a.setupTransport(); err != nil {
+		t.Fatal(err)
+	}
+	a.state.Store(&accessState{byFP: map[string]*entry{}})
+	if _, err := a.fetch(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if gotToken != "tok" || a.state.Load().snapshot != "s1" {
+		t.Fatalf("token %q snapshot %q", gotToken, a.state.Load().snapshot)
+	}
+	if e, _ := a.lookup(leaf.Raw); e == nil {
+		t.Fatal("entry not installed")
+	}
+	a.fetch(context.Background(), a.state.Load().snapshot)
+	if gotSince != "s1" {
+		t.Fatalf("since = %q", gotSince)
+	}
+	// A redirect is an error, never followed.
+	redirect = true
+	if _, err := a.fetch(context.Background(), "s1"); err == nil {
+		t.Fatal("redirect followed or accepted")
+	}
+	redirect = false
+	// A list for another CA is not installed while the old trust pool is live.
+	caNow = otherPEM
+	if _, err := a.fetch(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "CA changed") {
+		t.Fatalf("CA change: %v", err)
+	}
+	// max_stale fails closed.
+	a.MaxStale = caddy.Duration(time.Minute)
+	if a.stale() {
+		t.Fatal("fresh list reported stale")
+	}
+	a.lastOK.Store(time.Now().Add(-2 * time.Minute).UnixNano())
+	if !a.stale() {
+		t.Fatal("old list not stale")
+	}
+}
+
+func TestEnvToken(t *testing.T) {
+	t.Setenv("MTLS_TEST_TOKEN", "from-env")
+	repl := caddy.NewReplacer()
+	if got := repl.ReplaceKnown("{env.MTLS_TEST_TOKEN}", ""); got != "from-env" {
+		t.Fatalf("placeholder: %q", got)
 	}
 }

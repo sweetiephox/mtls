@@ -7,6 +7,7 @@ import (
 	"github.com/caddyserver/caddy/v2/caddyconfig"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"github.com/caddyserver/caddy/v2/modules/caddytls"
 )
 
@@ -25,6 +26,7 @@ func init() {
 //		token      <token>
 //		token_file <path>
 //		ca_file    <path>
+//		max_stale  <duration>
 //	}
 func parseGlobal(d *caddyfile.Dispenser, _ any) (any, error) {
 	app := new(App)
@@ -35,6 +37,19 @@ func parseGlobal(d *caddyfile.Dispenser, _ any) (any, error) {
 	for d.NextBlock(0) {
 		var dst *string
 		switch d.Val() {
+		case "max_stale":
+			if !d.NextArg() {
+				return nil, d.ArgErr()
+			}
+			dur, err := caddy.ParseDuration(d.Val())
+			if err != nil {
+				return nil, d.Errf("mtls: max_stale: %v", err)
+			}
+			app.MaxStale = caddy.Duration(dur)
+			if d.NextArg() {
+				return nil, d.ArgErr()
+			}
+			continue
 		case "server":
 			dst = &app.Server
 		case "token":
@@ -92,7 +107,12 @@ func parseGate(h httpcaddyfile.Helper) ([]httpcaddyfile.ConfigValue, error) {
 	if h.NextBlock(0) {
 		return nil, h.Err("mtls takes no block")
 	}
-	vals := h.NewRoute(matcher, g)
+	if matcher != nil {
+		// Keep the matcher inside the gate: the gate runs on every request of the site
+		// and strips identity headers from the requests it doesn't gate.
+		g.MatchersRaw = caddyhttp.RawMatcherSets{matcher}
+	}
+	vals := h.NewRoute(nil, g)
 	return append(vals, clientAuth()), nil
 }
 

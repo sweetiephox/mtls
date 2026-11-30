@@ -4,11 +4,12 @@ import { useEffect, useRef, useState } from "react"
 import { SearchIcon, XIcon } from "lucide-react"
 
 import { Input } from "@/components/ui/input"
-import { isTypingTarget } from "@/lib/shortcuts"
+import { isTypingTarget, slashSearchTarget } from "@/lib/shortcuts"
 import { cn } from "@/lib/utils"
 
 /**
  * The list search box: a glob or substring (`acme_*`), debounced, `/` focuses it from anywhere on the page, Esc clears.
+ * `/` skips a box that is hidden or disabled (`slashSearchTarget` in lib/shortcuts).
  * Keeps its own text while typing; `value` from the URL resyncs it.
  *
  *   <SearchInput id="name" value={params.name} onChange={(name) => setParams({ name })}
@@ -62,8 +63,12 @@ export function SearchInput({
       // Not while typing, nor in a menu or dialog (the command palette).
       if (event.defaultPrevented || isTypingTarget(document.activeElement))
         return
+      // Only the box `/` belongs to: the first one on screen and enabled. A
+      // copy in a hidden row (the desktop filters on a phone) lets the key
+      // go on to the filter sheet or the palette.
+      if (!ref.current || slashSearchTarget() !== ref.current) return
       event.preventDefault()
-      ref.current?.focus()
+      ref.current.focus()
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)

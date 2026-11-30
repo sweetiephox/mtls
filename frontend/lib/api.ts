@@ -58,9 +58,11 @@ export class ApiError extends Error {
   /** The raw `detail` from the body, for per-field errors (see fieldErrors). */
   detail: unknown
   /**
-   * A write (any method but GET and HEAD) that got no answer: no connection
-   * answer (0), a timeout (408) or the proxy's 504. The backend may have done
-   * it. Never retry it blindly: reload and look first (ConfirmDialog refuses).
+   * A write (any method but GET and HEAD) that got no usable answer: no
+   * connection answer (0), a timeout (408) or the proxy's 504, or a success
+   * status whose body broke off or isn't JSON (`status` is then the 2xx). The
+   * backend may have done it (after a 2xx, it almost surely did). Never retry
+   * it blindly: reload and look first (ConfirmDialog refuses).
    */
   outcomeUnknown: boolean
 
@@ -254,17 +256,33 @@ export async function request<T>(
   }
 
   if (response.status === 204) return undefined as T
+  return decodeBody<T>(response, write, init.signal)
+}
+
+/**
+ * A success response's JSON. The status is in, so a write was accepted: a
+ * body that breaks off (connection lost, timeout, cancelled) or isn't JSON
+ * leaves it done but unconfirmed, an outcome-unknown ApiError carrying the
+ * 2xx, never an ordinary error a dialog would let the operator retry.
+ */
+export async function decodeBody<T>(
+  response: Response,
+  write: boolean,
+  callerSignal?: AbortSignal | null
+): Promise<T> {
   try {
     const text = await response.text()
     return (text ? JSON.parse(text) : undefined) as T
   } catch (caught) {
-    if (caught instanceof SyntaxError) {
-      throw new ApiError(
-        response.status,
-        "The server sent a response that isn’t JSON."
-      )
-    }
-    throw toApiError(caught, init.signal)
+    const error =
+      caught instanceof SyntaxError
+        ? new ApiError(
+            response.status,
+            "The server sent a response that isn’t JSON."
+          )
+        : toApiError(caught, callerSignal)
+    if (!write) throw error
+    throw new ApiError(response.status, OUTCOME_UNKNOWN, error.detail, true)
   }
 }
 

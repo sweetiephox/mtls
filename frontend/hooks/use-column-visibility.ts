@@ -16,11 +16,61 @@ export type ColumnOption = {
   label: string
   /** false: always shown, listed checked and disabled (the name column). */
   hideable?: boolean
+  /**
+   * The breakpoint its className shows it from (`hidden xl:table-cell` →
+   * "xl"): narrower than that it is hidden whatever the menu says, and the
+   * menu says so. `shownFromOf(className)` reads it.
+   */
+  shownFrom?: Breakpoint
+}
+
+export type Breakpoint = "sm" | "md" | "lg" | "xl" | "2xl"
+
+/** Tailwind's default breakpoints (the kit doesn't change them). */
+export const BREAKPOINT_WIDTH: Record<Breakpoint, string> = {
+  sm: "40rem",
+  md: "48rem",
+  lg: "64rem",
+  xl: "80rem",
+  "2xl": "96rem",
+}
+const BREAKPOINT_PX: Record<Breakpoint, number> = {
+  sm: 640,
+  md: 768,
+  lg: 1024,
+  xl: 1280,
+  "2xl": 1536,
+}
+
+/** "From 1280px wide": a width-hidden column's line in the Columns menu. */
+export function shownFromLabel(breakpoint: Breakpoint) {
+  return `Shown from ${BREAKPOINT_PX[breakpoint]}px wide`
+}
+
+/**
+ * The breakpoint a responsive className shows a column from: `hidden
+ * md:table-cell` → "md"; undefined when nothing hides it by width.
+ */
+export function shownFromOf(
+  className: string | undefined
+): Breakpoint | undefined {
+  if (!className || !/(^|\s)hidden(\s|$)/.test(className)) return undefined
+  const match =
+    /(?:^|\s)(sm|md|lg|xl|2xl):(?:table-cell|block|flex|grid|inline|inline-flex|contents)(?:\s|$)/.exec(
+      className
+    )
+  return match ? (match[1] as Breakpoint) : undefined
 }
 
 export type ColumnVisibility = {
-  /** The column ids hidden right now. */
+  /** The column ids hidden by the reader's choice (or `defaultHidden`). */
   hidden: ReadonlySet<string>
+  /**
+   * Chosen as shown, but hidden at this window width by their className
+   * (`shownFrom`). Empty on the server and until hydration. The menu counts
+   * them as hidden and says from which width they show.
+   */
+  hiddenByWidth?: ReadonlySet<string>
   isVisible: (id: string) => boolean
   setVisible: (id: string, visible: boolean) => void
   /** Forget the stored choice: back to `defaultHidden`. */
@@ -31,6 +81,25 @@ export type ColumnVisibility = {
 }
 
 const serverSnapshot = () => null
+const noWidths = () => ""
+
+function subscribeToWidth(onChange: () => void) {
+  window.addEventListener("resize", onChange)
+  return () => window.removeEventListener("resize", onChange)
+}
+
+/** The breakpoints the window is narrower than, as a key ("lg\nxl"). */
+function narrowerThan(breakpoints: string) {
+  if (!breakpoints || typeof window.matchMedia !== "function") return ""
+  return breakpoints
+    .split("\n")
+    .filter(
+      (bp) =>
+        !window.matchMedia(`(min-width: ${BREAKPOINT_WIDTH[bp as Breakpoint]})`)
+          .matches
+    )
+    .join("\n")
+}
 
 /**
  * The column choice for one table, persisted under `tableKey`
@@ -70,6 +139,29 @@ export function useColumnVisibility(
   )
   const hidden = useMemo(() => new Set(hiddenList), [hiddenList])
 
+  // Columns whose className hides them at this width, chosen or not.
+  const breakpoints = [
+    ...new Set(columns.flatMap((c) => (c.shownFrom ? [c.shownFrom] : []))),
+  ].join("\n")
+  const narrow = useSyncExternalStore(
+    subscribeToWidth,
+    () => narrowerThan(breakpoints),
+    noWidths
+  )
+  const widthKey = columns
+    .filter(
+      (c) =>
+        c.shownFrom &&
+        narrow.split("\n").includes(c.shownFrom) &&
+        !hidden.has(c.id)
+    )
+    .map((c) => c.id)
+    .join("\n")
+  const hiddenByWidth = useMemo(
+    () => new Set(widthKey ? widthKey.split("\n") : []),
+    [widthKey]
+  )
+
   const setVisible = useCallback(
     (id: string, visible: boolean) => {
       if (tableKey === null) return
@@ -86,6 +178,7 @@ export function useColumnVisibility(
 
   return {
     hidden,
+    hiddenByWidth,
     isVisible: (id) => !hidden.has(id),
     setVisible,
     reset,

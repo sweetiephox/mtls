@@ -18,6 +18,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { FadeScroll } from "@/components/kit/capped-list"
 import { CopyButton } from "@/components/kit/copy-button"
 import { ApiError } from "@/lib/api"
+import { cn } from "@/lib/utils"
 import { visibleText } from "@/lib/visible-text"
 
 /**
@@ -32,6 +33,10 @@ import { visibleText } from "@/lib/visible-text"
  *   the operator can retry or cancel. Toast the success in `onConfirm`. A
  *   write that got no answer (ApiError.outcomeUnknown) can't be retried from
  *   the same dialog: it may have been done, so the operator closes and looks.
+ * - It never outgrows the screen: the box is bounded to the viewport (a
+ *   short landscape phone, a software keyboard), the title, description and
+ *   typed confirmation scroll in the middle, and the error and the buttons
+ *   stay in sight below them.
  * - On close focus returns to the element that opened it; when that is gone
  *   (a BulkBar that unmounted on success), to `returnFocus()` (the table:
  *   `tableHome`), never to <body>.
@@ -184,86 +189,95 @@ export function ConfirmDialog({
       <AlertDialogContent
         initialFocus={firstFocus}
         finalFocus={finalFocus}
-        className={className}
+        // A column: the middle scrolls, the error and the buttons don't.
+        className={cn("flex flex-col overflow-hidden", className)}
       >
         {/* A form, so Enter in the type-to-confirm box confirms. */}
         <form onSubmit={confirm} className="contents">
-          {/* Left-aligned at every width (the list under it is), and the
+          {/* The middle: everything above the error and the buttons. It
+              shrinks and scrolls when the screen is short (min-h-0); the
+              negative margin gives focus rings the box's padding. */}
+          <div
+            data-slot="confirm-body"
+            className="-mx-4 -mt-4 grid min-h-0 shrink gap-4 overflow-y-auto p-4 pb-0"
+          >
+            {/* Left-aligned at every width (the list under it is), and the
               description scrolls inside a bounded area, so a long list of
               changes never pushes Cancel / the action off a short screen. */}
-          <AlertDialogHeader
-            data-badge-size="regular"
-            className="min-w-0 place-items-start text-left"
-          >
-            <AlertDialogTitle>{shown.title}</AlertDialogTitle>
-            <FadeScroll className="max-h-[50dvh] w-full" label="Details">
-              <AlertDialogDescription render={<div />}>
-                {shown.description}
-              </AlertDialogDescription>
-            </FadeScroll>
-          </AlertDialogHeader>
-          {shown.typeToConfirm !== undefined ? (
-            // The label on its own line, the name as a mono block that
-            // breaks anywhere: a 60-character name never wraps mid-sentence.
-            <div className="grid min-w-0 gap-1.5">
-              <Label htmlFor={inputId} className="font-normal">
-                Type this to confirm:
-              </Label>
-              {/* The phrase reads like the field under it: the input's font
+            <AlertDialogHeader
+              data-badge-size="regular"
+              className="min-w-0 place-items-start text-left"
+            >
+              <AlertDialogTitle>{shown.title}</AlertDialogTitle>
+              <FadeScroll className="max-h-[50dvh] w-full" label="Details">
+                <AlertDialogDescription render={<div />}>
+                  {shown.description}
+                </AlertDialogDescription>
+              </FadeScroll>
+            </AlertDialogHeader>
+            {shown.typeToConfirm !== undefined ? (
+              // The label on its own line, the name as a mono block that
+              // breaks anywhere: a 60-character name never wraps mid-sentence.
+              <div className="grid min-w-0 gap-1.5">
+                <Label htmlFor={inputId} className="font-normal">
+                  Type this to confirm:
+                </Label>
+                {/* The phrase reads like the field under it: the input's font
                   size and padding, a copy button at its end, and a clear
                   gap before the input, so "what to type" and "where" never
                   blur into one block. */}
-              <div className="mb-1.5 flex min-h-8 items-center gap-1 rounded-lg bg-muted pr-1 pl-2.5">
-                <code
-                  id={`${inputId}-name`}
-                  // Typed back character for character: never machine-translated.
-                  translate="no"
-                  className="min-w-0 flex-1 py-1 font-mono text-base break-all select-all md:text-sm"
-                >
-                  {shown.typeToConfirm}
-                </code>
-                <CopyButton
-                  value={shown.typeToConfirm}
-                  label="the text to type"
-                  size="icon-xs"
+                <div className="mb-1.5 flex min-h-8 items-center gap-1 rounded-lg bg-muted pr-1 pl-2.5">
+                  <code
+                    id={`${inputId}-name`}
+                    // Typed back character for character: never machine-translated.
+                    translate="no"
+                    className="min-w-0 flex-1 py-1 font-mono text-base break-all select-all md:text-sm"
+                  >
+                    {shown.typeToConfirm}
+                  </code>
+                  <CopyButton
+                    value={shown.typeToConfirm}
+                    label="the text to type"
+                    size="icon-xs"
+                  />
+                </div>
+                <Input
+                  ref={inputRef}
+                  id={inputId}
+                  aria-describedby={`${inputId}-name${mismatch ? ` ${inputId}-why` : ""}`}
+                  aria-invalid={mismatch || undefined}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="font-mono"
+                  value={typed}
+                  onChange={(event) => {
+                    setTyped(event.target.value)
+                    setRefused(false)
+                  }}
                 />
+                {/* Polite: it updates while typing. */}
+                <p
+                  id={`${inputId}-why`}
+                  aria-live="polite"
+                  className="min-h-4 text-xs text-danger-fg"
+                >
+                  {mismatch
+                    ? "That doesn’t match the text above yet. Capitals and spaces at the ends don’t matter."
+                    : ""}
+                </p>
               </div>
-              <Input
-                ref={inputRef}
-                id={inputId}
-                aria-describedby={`${inputId}-name${mismatch ? ` ${inputId}-why` : ""}`}
-                aria-invalid={mismatch || undefined}
-                autoComplete="off"
-                spellCheck={false}
-                className="font-mono"
-                value={typed}
-                onChange={(event) => {
-                  setTyped(event.target.value)
-                  setRefused(false)
-                }}
-              />
-              {/* Polite: it updates while typing. */}
-              <p
-                id={`${inputId}-why`}
-                aria-live="polite"
-                className="min-h-4 text-xs text-danger-fg"
-              >
-                {mismatch
-                  ? "That doesn’t match the text above yet. Capitals and spaces at the ends don’t matter."
-                  : ""}
-              </p>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
           {error ? (
             <p
               role="alert"
-              className="rounded-lg border border-destructive/25 bg-danger-bg px-3 py-2 text-sm text-danger-fg"
+              className="max-h-24 shrink-0 overflow-y-auto rounded-lg border border-destructive/25 bg-danger-bg px-3 py-2 text-sm text-danger-fg"
             >
               {error}
             </p>
           ) : null}
           {/* 40px buttons on touch screens, like the FormBar's (§7). */}
-          <AlertDialogFooter className="pointer-coarse:*:h-10 pointer-coarse:*:px-4">
+          <AlertDialogFooter className="shrink-0 pointer-coarse:*:h-10 pointer-coarse:*:px-4">
             <AlertDialogCancel ref={cancelRef} disabled={busy}>
               Cancel
             </AlertDialogCancel>

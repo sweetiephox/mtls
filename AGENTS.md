@@ -21,9 +21,13 @@ three in the same commit (CI checks).
 
 - **Invariants live in `internal/store`**, so the panel and the CLI can't diverge. Every
   change is one transaction: the change, its audit entry and a version bump.
-- **The server trusts only the Caddy token** (`X-Mtls-Proxy-Token`). Groups always come from
-  the database, never from a header. The plugin strips `X-mTLS-*` from client requests
-  before setting them, and sends the token only to its feed and the `mtls_panel` site.
+- **The server trusts only the Caddy token** (`X-Mtls-Proxy-Token`). The panel's caller is
+  the live certificate behind `X-Mtls-Fingerprint`, resolved in the database on every
+  request and re-checked inside every write; groups always come from the database. The
+  plugin strips `X-mTLS-*` from every request on an opted-in host (matched or not), and
+  sends the token and fingerprint only to its feed and the `mtls_panel` site.
+- **The feed is content-addressed** (`snapshot`), so a restored database is never mistaken
+  for the list Caddy already has.
 - **A CSR contributes only its public key.** Subject, SANs and extensions are always set by
   `internal/ca`.
 - **No private key, `.p12`, passphrase or token ever goes into the repo, a log or a test
@@ -46,6 +50,7 @@ gofmt -l .                       # prints nothing
 go vet ./... && go test ./...
 (cd caddy && go vet ./... && go test ./...)
 make build                       # panel + binary
+scripts/e2e.sh bin/mtls <caddy built with xcaddy>   # HTTPS end to end
 cmp AGENTS.md CLAUDE.md && cmp AGENTS.md GEMINI.md
 ```
 

@@ -1,7 +1,7 @@
 "use client"
 
-import { useMemo, useState } from "react"
-import { BanIcon } from "lucide-react"
+import { useId, useMemo, useState } from "react"
+import { BanIcon, ChevronDownIcon } from "lucide-react"
 
 import { CopyButton } from "@/components/kit/copy-button"
 import { ConfirmDialog } from "@/components/kit/confirm-dialog"
@@ -40,17 +40,16 @@ export function CertTable({
       {
         accessorKey: "serial",
         header: "Serial",
-        cell: ({ row }) => (
-          <span className="font-mono text-xs" title={row.original.serial}>
-            {shortHex(row.original.serial)}
-          </span>
-        ),
+        // Phones: the fingerprint column is hidden; a toggle here opens the
+        // full serial and fingerprint, each with Copy.
+        cell: ({ row }) => <SerialCell cert={row.original} />,
       },
       ...(showUser
         ? ([
             {
               accessorKey: "username",
               header: "User",
+              meta: { className: "max-w-44" },
               cell: ({ row }) => (
                 <EntityLink to={{ kind: "user", name: row.original.username }}>
                   {row.original.username}
@@ -62,9 +61,13 @@ export function CertTable({
       {
         accessorKey: "label",
         header: "Label",
+        // Phones: under the serial instead (SerialCell).
+        meta: { className: "hidden min-w-28 whitespace-normal sm:table-cell" },
         cell: ({ row }) =>
           row.original.label ? (
-            <span className="font-mono">{row.original.label}</span>
+            <span className="font-mono wrap-anywhere">
+              {row.original.label}
+            </span>
           ) : (
             <span className="text-muted-foreground">—</span>
           ),
@@ -89,6 +92,8 @@ export function CertTable({
         header: "Expires",
         sortingFn: "datetime",
         enableGlobalFilter: false,
+        // Phones: in the serial's details.
+        meta: { className: "hidden sm:table-cell" },
         cell: ({ row }) => <Time iso={row.original.not_after} mode="day" />,
       },
       {
@@ -125,7 +130,7 @@ export function CertTable({
               aria-label={`Revoke certificate ${row.original.serial}`}
             >
               <BanIcon data-icon="inline-start" aria-hidden />
-              Revoke
+              <span className="max-sm:sr-only">Revoke</span>
             </Button>
           ) : null,
       },
@@ -152,7 +157,7 @@ export function CertTable({
         title={`Revoke certificate ${target ? shortHex(target.serial) : ""}?`}
         description={
           target
-            ? `${target.username}${target.label ? ` (${target.label})` : ""} loses access within seconds, on every site behind Caddy. A revoked certificate can’t be brought back; issue a new one instead.`
+            ? `${target.username}${target.label ? ` (${target.label})` : ""} loses access on every site behind Caddy, within seconds while Caddy’s access-list feed is healthy (the Overview shows when it last polled). A revoked certificate can’t be brought back; issue a new one instead.`
             : ""
         }
         action="Revoke certificate"
@@ -168,5 +173,80 @@ export function CertTable({
         }}
       />
     </>
+  )
+}
+
+/**
+ * The short serial; below md also a toggle that opens the full serial and
+ * fingerprint (each copyable), which the hidden fingerprint column shows on
+ * wider screens.
+ */
+function SerialCell({ cert }: { cert: Cert }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  return (
+    <span className="grid gap-1">
+      <span className="inline-flex items-center gap-1">
+        <span className="font-mono text-xs" title={cert.serial}>
+          <span className="max-sm:hidden">{shortHex(cert.serial)}</span>
+          <span className="sm:hidden">{shortHex(cert.serial, 8)}</span>
+        </span>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          className="md:hidden"
+          title="Details"
+          aria-expanded={open}
+          aria-controls={id}
+          aria-label={`${open ? "Hide" : "Show"} details of certificate ${shortHex(cert.serial)}`}
+          onClick={() => setOpen((value) => !value)}
+        >
+          <ChevronDownIcon
+            aria-hidden
+            className={
+              open ? "rotate-180 transition-transform" : "transition-transform"
+            }
+          />
+        </Button>
+      </span>
+      {cert.label ? (
+        <span className="max-w-32 font-mono text-xs wrap-anywhere whitespace-normal text-muted-foreground sm:hidden">
+          {cert.label}
+        </span>
+      ) : null}
+      {open ? (
+        <dl
+          id={id}
+          className="grid w-36 gap-1 text-xs whitespace-normal md:hidden"
+        >
+          <div className="grid gap-0.5 sm:hidden">
+            <dt className="text-muted-foreground">Expires</dt>
+            <dd>
+              <Time iso={cert.not_after} mode="day" />
+            </dd>
+          </div>
+          <FullValue label="Serial" value={cert.serial} />
+          <FullValue label="Fingerprint (SHA-256)" value={cert.fingerprint} />
+        </dl>
+      ) : null}
+    </span>
+  )
+}
+
+function FullValue({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="grid gap-0.5">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="flex items-start gap-1">
+        <span className="min-w-0 font-mono wrap-anywhere select-all">
+          {value}
+        </span>
+        <CopyButton
+          value={value}
+          label={`Copy ${label.toLowerCase()}`}
+          size="icon-xs"
+        />
+      </dd>
+    </div>
   )
 }

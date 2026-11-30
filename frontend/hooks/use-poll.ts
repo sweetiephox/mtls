@@ -49,7 +49,9 @@ const fresh = <T>(key: string): Snapshot<T> => ({
  *   unmounted poll is cancelled, not just ignored.
  * - A hidden tab stops polling and catches up when it becomes visible.
  * - After failures in a row it backs off: the 2nd waits 2 intervals, the 3rd
- *   4, then 8 at most; the first good answer (or `reload`) resets it.
+ *   4, then 8 at most. The first good answer, `reload`, or a new `key`
+ *   starts the count over: one resource's failures never slow another's
+ *   polling, and a reload that fails again waits one interval, not eight.
  * - Change `key` to switch to another resource: the state starts over, so the
  *   previous resource is never shown as the current one.
  *
@@ -108,6 +110,7 @@ export function usePoll<T>(
       const value = await latest.current(abort.signal)
       if (mine !== generation.current) return
       misses.current = 0
+      skip.current = 0
       setSnapshot({
         key,
         data: value,
@@ -140,11 +143,20 @@ export function usePoll<T>(
   }, [key])
 
   const reload = useCallback(() => {
+    misses.current = 0
     skip.current = 0
     run()
   }, [run])
 
+  // The backoff belongs to one resource: a new key starts it over.
+  const countedKey = useRef(key)
+
   useEffect(() => {
+    if (countedKey.current !== key) {
+      countedKey.current = key
+      misses.current = 0
+      skip.current = 0
+    }
     // Subscribing to an external source: the first fetch belongs here (unless the page
     // was seeded: delayFirst, then the first tick does it).
     if (delayFirst && every > 0 && !started.current) {
@@ -178,7 +190,7 @@ export function usePoll<T>(
       clearInterval(timer)
       document.removeEventListener("visibilitychange", onVisible)
     }
-  }, [run, every, delayFirst])
+  }, [run, every, delayFirst, key])
 
   return {
     data: snapshot.data,

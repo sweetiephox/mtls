@@ -9,13 +9,17 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,17 +30,25 @@ import (
 	"github.com/sweetiephox/mtls/internal/store"
 )
 
-// Header names shared with the Caddy plugin.
+// Header names shared with the Caddy plugin. The token and the fingerprint only ever
+// travel from the plugin to this server; the plugin strips them from client requests.
 const (
-	HeaderToken    = "X-Mtls-Proxy-Token"
-	HeaderUsername = "X-Mtls-Username"
-	HeaderGroups   = "X-Mtls-Groups"
+	HeaderToken       = "X-Mtls-Proxy-Token"
+	HeaderFingerprint = "X-Mtls-Fingerprint"
+	HeaderUsername    = "X-Mtls-Username"
+	HeaderGroups      = "X-Mtls-Groups"
 )
 
 const (
 	maxBody     = 64 << 10
 	longPollMax = 25 * time.Second
 	defaultDays = 365
+	// MaxFeed is the largest access list the plugin accepts; the server refuses to
+	// publish a bigger one rather than have every Caddy silently keep an old list.
+	MaxFeed = 32 << 20
+	// recompute is how often the snapshot is rebuilt even without a version change
+	// (certificates expire; a database can be replaced under the same version).
+	recompute = 10 * time.Second
 )
 
 // Server serves the panel, its API and the access-list feed.
@@ -47,9 +59,15 @@ type Server struct {
 	UI    http.Handler
 	Log   *slog.Logger
 
-	mu      sync.Mutex
-	version int64
-	changed chan struct{} // closed and replaced on every version change
+	mu       sync.Mutex
+	version  int64
+	snapshot string // content hash of the published access list
+	feed     []byte // the published access list (JSON)
+	feedErr  error  // why the last rebuild failed, if it did
+	built    time.Time
+	lastPoll time.Time     // when Caddy last asked for the feed
+	changed  chan struct{} // closed and replaced whenever the snapshot changes
+	stopping chan struct{}
 }
 
 // Handler returns the server's root handler.
@@ -58,9 +76,11 @@ func (s *Server) Handler() http.Handler {
 		s.Log = slog.Default()
 	}
 	s.changed = make(chan struct{})
+	s.stopping = make(chan struct{})
 
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/me", s.me)
+	api.HandleFunc("GET /api/overview", s.sudo(s.overview))
 	api.HandleFunc("GET /api/users", s.sudo(s.listUsers))
 	api.HandleFunc("POST /api/users", s.sudo(s.addUser))
 	api.HandleFunc("GET /api/users/{name}", s.sudo(s.getUser))
@@ -88,13 +108,16 @@ func (s *Server) Handler() http.Handler {
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
+	root.HandleFunc("GET /readyz", s.ready)
 	root.Handle("GET /caddy/v1/state", s.tokenOnly(feedOnly(http.HandlerFunc(s.state))))
 	root.Handle("/", s.tokenOnly(s.identified(panel)))
 	return root
 }
 
-// Watch polls the store's version (changes may come from the CLI, another process)
-// and wakes long-poll waiters. It returns when ctx is done.
+// Watch keeps the published access list current: it rebuilds it when the store's
+// version moves (changes may come from the CLI, another process) and every few seconds
+// anyway, and wakes long-poll waiters when its content changes. It returns when ctx is
+// done, after releasing every waiter.
 func (s *Server) Watch(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
@@ -102,6 +125,7 @@ func (s *Server) Watch(ctx context.Context) {
 		s.refresh(ctx)
 		select {
 		case <-ctx.Done():
+			close(s.stopping)
 			return
 		case <-t.C:
 		}
@@ -111,24 +135,76 @@ func (s *Server) Watch(ctx context.Context) {
 func (s *Server) refresh(ctx context.Context) {
 	v, err := s.Store.Version(ctx)
 	if err != nil {
-		if ctx.Err() == nil {
-			s.Log.Error("reading version", "err", err)
-		}
+		s.setErr(ctx, err)
+		return
+	}
+	s.mu.Lock()
+	due := v != s.version || s.feed == nil || s.feedErr != nil || time.Since(s.built) >= recompute
+	s.mu.Unlock()
+	if !due {
+		return
+	}
+	ver, entries, err := s.Store.Access(ctx)
+	if err != nil {
+		s.setErr(ctx, err)
+		return
+	}
+	st := State{Version: ver, CA: string(s.CA.PEM), Entries: entries}
+	st.Snapshot = Snapshot(st.CA, entries)
+	body, err := json.Marshal(st)
+	if err == nil && len(body) > MaxFeed {
+		err = fmt.Errorf("the access list is %d bytes, over the %d the plugin accepts", len(body), MaxFeed)
+	}
+	if err != nil {
+		s.setErr(ctx, err)
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if v != s.version {
-		s.version = v
+	s.version, s.built, s.feedErr = ver, time.Now(), nil
+	if st.Snapshot != s.snapshot {
+		s.snapshot, s.feed = st.Snapshot, body
 		close(s.changed)
 		s.changed = make(chan struct{})
 	}
 }
 
-func (s *Server) current() (int64, <-chan struct{}) {
+func (s *Server) setErr(ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		return
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.version, s.changed
+	first := s.feedErr == nil
+	s.feedErr = err
+	s.mu.Unlock()
+	if first {
+		s.Log.Error("cannot build the access list; the feed answers 503 until it can", "err", err)
+	}
+}
+
+// Snapshot identifies an access list by its content, so a restored or replaced
+// database with the same version counter still reads as a change.
+func Snapshot(ca string, entries []store.AccessEntry) string {
+	h := sha256.New()
+	io.WriteString(h, ca)
+	for _, e := range entries {
+		fmt.Fprintf(h, "\n%s %s %s %d", e.Fingerprint, e.Username, strings.Join(e.Groups, ","), e.NotAfter)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	err := s.feedErr
+	s.mu.Unlock()
+	if err == nil {
+		_, err = s.Store.Version(r.Context())
+	}
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "not ready")
+		return
+	}
+	io.WriteString(w, "ready\n")
 }
 
 // --- middleware ---
@@ -158,24 +234,35 @@ func feedOnly(next http.Handler) http.Handler {
 
 type ctxKey struct{}
 
+// identified resolves the caller from the certificate fingerprint the plugin forwards:
+// the certificate must be live in the database right now, whatever Caddy's copy of the
+// list still says, and the user is its current owner.
 func (s *Server) identified(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := r.Header.Get(HeaderUsername)
-		if !names.Valid(name) {
+		fp := strings.ToLower(r.Header.Get(HeaderFingerprint))
+		if !fingerprintRe.MatchString(fp) {
 			writeErr(w, http.StatusForbidden, "no client identity")
 			return
 		}
-		u, err := s.Store.User(r.Context(), name)
+		u, err := s.Store.UserByFingerprint(r.Context(), fp)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				writeErr(w, http.StatusForbidden, "unknown user")
+				writeErr(w, http.StatusForbidden, "this certificate is not (or no longer) valid")
 				return
 			}
 			s.fail(w, err)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
+		ctx := context.WithValue(r.Context(), ctxKey{}, identity{u, fp})
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+var fingerprintRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+type identity struct {
+	user        store.User
+	fingerprint string
 }
 
 func (s *Server) sudo(next http.HandlerFunc) http.HandlerFunc {
@@ -188,41 +275,56 @@ func (s *Server) sudo(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func caller(r *http.Request) store.User { return r.Context().Value(ctxKey{}).(store.User) }
+func caller(r *http.Request) store.User { return r.Context().Value(ctxKey{}).(identity).user }
+
+// actor is who the store records and re-authorizes in the change's transaction.
+func actor(r *http.Request) store.Actor {
+	id := r.Context().Value(ctxKey{}).(identity)
+	return store.Actor{Name: id.user.Name, Fingerprint: id.fingerprint}
+}
 
 // --- the Caddy feed ---
 
 // State is what the Caddy plugin receives.
 type State struct {
-	Version int64               `json:"version"`
-	CA      string              `json:"ca"`
-	Entries []store.AccessEntry `json:"entries"`
+	Version  int64               `json:"version"`
+	Snapshot string              `json:"snapshot"`
+	CA       string              `json:"ca"`
+	Entries  []store.AccessEntry `json:"entries"`
 }
 
-// state answers at once when the caller's version (?since=) is stale, otherwise waits
-// up to 25 s for a change and answers 204 if none came.
+// state answers at once when the caller's snapshot (?since=) is not the current one,
+// otherwise waits up to 25 s for a change and answers 204 if none came. It answers 503
+// while the access list can't be built, so Caddy keeps its last good copy and logs it.
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
-	since, err := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
-	if err != nil {
-		since = -1
-	}
-	v, changed := s.current()
-	if v == since {
+	since := r.URL.Query().Get("since")
+	for {
+		s.mu.Lock()
+		s.lastPoll = time.Now()
+		snap, body, ferr, changed := s.snapshot, s.feed, s.feedErr, s.changed
+		s.mu.Unlock()
+		if ferr != nil || body == nil {
+			writeErr(w, http.StatusServiceUnavailable, "the access list is unavailable")
+			return
+		}
+		if snap != since {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Write(body)
+			return
+		}
 		select {
 		case <-changed:
 		case <-time.After(longPollMax):
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case <-s.stopping:
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case <-r.Context().Done():
 			return
 		}
 	}
-	ver, entries, err := s.Store.Access(r.Context())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, State{Version: ver, CA: string(s.CA.PEM), Entries: entries})
 }
 
 // --- the panel API ---
@@ -236,6 +338,27 @@ type meResponse struct {
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	u := caller(r)
 	writeJSON(w, http.StatusOK, meResponse{u.Name, u.Groups, names.HasGroup(u.Groups, names.Sudo)})
+}
+
+type overviewResponse struct {
+	store.Counts
+	FeedLastPollAt *time.Time `json:"feed_last_poll_at"`
+}
+
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	c, err := s.Store.Counts(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := overviewResponse{Counts: c}
+	s.mu.Lock()
+	if !s.lastPoll.IsZero() {
+		t := s.lastPoll.UTC()
+		out.FeedLastPollAt = &t
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +380,7 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &b) {
 		return
 	}
-	u, err := s.Store.AddUser(r.Context(), caller(r).Name, b.Name, b.Groups)
+	u, err := s.Store.AddUser(r.Context(), actor(r), b.Name, b.Groups)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -287,12 +410,17 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) setGroups(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Groups []string `json:"groups"`
+		Groups   *[]string `json:"groups"`
+		Revision *int64    `json:"revision"`
 	}
 	if !readJSON(w, r, &b) {
 		return
 	}
-	u, err := s.Store.SetGroups(r.Context(), caller(r).Name, r.PathValue("name"), b.Groups)
+	if b.Groups == nil {
+		writeErr(w, http.StatusBadRequest, "groups must be an array ([] to clear)")
+		return
+	}
+	u, err := s.Store.SetGroups(r.Context(), actor(r), r.PathValue("name"), *b.Groups, b.Revision)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -302,7 +430,7 @@ func (s *Server) setGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DeleteUser(r.Context(), caller(r).Name, r.PathValue("name")); err != nil {
+	if err := s.Store.DeleteUser(r.Context(), actor(r), r.PathValue("name")); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -311,10 +439,10 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 }
 
 type issueBody struct {
-	Label  string `json:"label"`
-	Days   int    `json:"days"`
-	CSR    string `json:"csr"`
-	Modern bool   `json:"modern"`
+	Label  string  `json:"label"`
+	Days   int     `json:"days"`
+	CSR    *string `json:"csr"` // present (even empty) means: sign this CSR
+	Modern bool    `json:"modern"`
 }
 
 type issueResponse struct {
@@ -329,7 +457,11 @@ func (s *Server) issueCert(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &b) {
 		return
 	}
-	res, err := Issue(r.Context(), s.Store, s.CA, caller(r).Name, r.PathValue("name"), b.Label, b.Days, []byte(b.CSR), b.Modern)
+	var csr []byte
+	if b.CSR != nil {
+		csr = []byte(*b.CSR)
+	}
+	res, err := Issue(r.Context(), s.Store, s.CA, actor(r), r.PathValue("name"), b.Label, b.Days, b.CSR != nil, csr, b.Modern)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -361,10 +493,11 @@ func (s *Server) getCert(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) revokeCert(w http.ResponseWriter, r *http.Request) {
-	if !requireJSON(w, r) {
+	var empty struct{}
+	if !readJSON(w, r, &empty) { // exactly {}
 		return
 	}
-	c, err := s.Store.RevokeCert(r.Context(), caller(r).Name, r.PathValue("serial"))
+	c, err := s.Store.RevokeCert(r.Context(), actor(r), r.PathValue("serial"))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -410,7 +543,8 @@ func Groups(users []store.User) []group {
 
 func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	entries, err := s.Store.Audit(r.Context(), limit)
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	entries, err := s.Store.Audit(r.Context(), limit, before)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -453,6 +587,10 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		writeErr(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return false
 	}
+	if _, err := dec.Token(); err != io.EOF {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body: one JSON value expected")
+		return false
+	}
 	return true
 }
 
@@ -471,6 +609,10 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, store.ErrForbidden):
+		writeErr(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, store.ErrStale):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "stale"})
 	case errors.Is(err, store.ErrExists), errors.Is(err, store.ErrRule):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, names.ErrInvalid), errors.Is(err, ErrBadRequest):
