@@ -95,14 +95,45 @@ export function PanelGate({ children }: { children: React.ReactNode }) {
   // Read on the first client render: the shell only mounts after /api/me.
   const [open] = useState(sidebarOpen)
 
-  if (me.initial && !me.error) {
+  const checking = me.initial && !me.error
+  if (checking || me.data?.sudo) {
+    // The same shell (and tree) while checking and after: the logo and the
+    // sidebar never move or swap layouts on a reload, and React keeps the
+    // shell mounted when the identity arrives.
+    const who = checking ? null : (me.data ?? null)
     return (
-      <Standalone>
-        <LoadingState
-          label="Checking your certificate…"
-          className="justify-center"
-        />
-      </Standalone>
+      <MeContext value={who}>
+        <PanelProvider>
+          <AppShell
+            defaultOpen={open}
+            product={kitConfig.productName}
+            icon={kitConfig.icon}
+            nav={who ? NAV : []}
+            breadcrumb={
+              who ? (
+                <PanelBreadcrumb groups={NAV} home="/" labels={CRUMBS} />
+              ) : null
+            }
+            footer={
+              who ? (
+                <OperatorBadge
+                  name={who.username}
+                  detail="via client certificate"
+                />
+              ) : null
+            }
+          >
+            {who ? (
+              children
+            ) : (
+              <LoadingState
+                label="Checking your certificate…"
+                className="justify-center py-24"
+              />
+            )}
+          </AppShell>
+        </PanelProvider>
+      </MeContext>
     )
   }
   if (!me.data) {
@@ -117,71 +148,47 @@ export function PanelGate({ children }: { children: React.ReactNode }) {
       </Standalone>
     )
   }
-  if (!me.data.sudo) {
-    return (
-      <Standalone>
-        <EmptyState
-          icon={ShieldOffIcon}
-          titleAs="h1"
-          className="wrap-anywhere"
-          title={`Signed in as ${me.data.username}`}
-          description={
-            <span className="grid gap-3">
-              <span>
-                Only members of <span className="font-mono">sudo</span> can use
-                this panel. Ask an administrator if you need access.
-              </span>
-              <span className="flex flex-wrap items-center justify-center gap-1">
-                {me.data.groups.length ? (
-                  <>
-                    <span className="text-xs">Your groups:</span>
-                    {me.data.groups.map((group) => (
-                      <Tag key={group} mono>
-                        {group}
-                      </Tag>
-                    ))}
-                  </>
-                ) : (
-                  <span className="text-xs">You are in no groups.</span>
-                )}
-              </span>
-            </span>
-          }
-          action={
-            <Button variant="outline" disabled={me.loading} onClick={recheck}>
-              {me.loading ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <RefreshCwIcon data-icon="inline-start" aria-hidden />
-              )}
-              Check again
-            </Button>
-          }
-        />
-      </Standalone>
-    )
-  }
-
   return (
-    <MeContext value={me.data}>
-      <PanelProvider>
-        <AppShell
-          defaultOpen={open}
-          product={kitConfig.productName}
-          icon={kitConfig.icon}
-          nav={NAV}
-          breadcrumb={<PanelBreadcrumb groups={NAV} home="/" labels={CRUMBS} />}
-          footer={
-            <OperatorBadge
-              name={me.data.username}
-              detail="via client certificate"
-            />
-          }
-        >
-          {children}
-        </AppShell>
-      </PanelProvider>
-    </MeContext>
+    <Standalone>
+      <EmptyState
+        icon={ShieldOffIcon}
+        titleAs="h1"
+        className="wrap-anywhere"
+        title={`Signed in as ${me.data.username}`}
+        description={
+          <span className="grid gap-3">
+            <span>
+              Only members of <span className="font-mono">sudo</span> can use
+              this panel. Ask an administrator if you need access.
+            </span>
+            <span className="flex flex-wrap items-center justify-center gap-1">
+              {me.data.groups.length ? (
+                <>
+                  <span className="text-xs">Your groups:</span>
+                  {me.data.groups.map((group) => (
+                    <Tag key={group} mono>
+                      {group}
+                    </Tag>
+                  ))}
+                </>
+              ) : (
+                <span className="text-xs">You are in no groups.</span>
+              )}
+            </span>
+          </span>
+        }
+        action={
+          <Button variant="outline" disabled={me.loading} onClick={recheck}>
+            {me.loading ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <RefreshCwIcon data-icon="inline-start" aria-hidden />
+            )}
+            Check again
+          </Button>
+        }
+      />
+    </Standalone>
   )
 }
 

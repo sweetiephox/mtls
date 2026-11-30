@@ -45,6 +45,7 @@ import {
 } from "@/lib/commands"
 import { safeHref } from "@/lib/safe-href"
 import { useGuardedPush } from "@/components/kit/leave-guard"
+import { waitOutMinimum } from "@/lib/min-duration"
 
 const THEMES = [
   { value: "light", label: "Light theme", icon: SunIcon },
@@ -102,25 +103,39 @@ function useEntitySearch(
         return next
       })
     }, 0)
+    // The "searching" row shows from the start: answers wait out its minimum.
+    const shownAt = Date.now()
     const timer = window.setTimeout(() => {
       for (const source of active) {
-        source.search(text, controller.signal).then(
-          (items) => {
-            if (controller.signal.aborted) return
-            setResults((current) => ({
-              ...current,
-              [source.id]: { query: text, status: "done", items },
-            }))
-            latestOnResults.current(source, items)
-          },
-          () => {
-            if (controller.signal.aborted) return
-            setResults((current) => ({
-              ...current,
-              [source.id]: { query: text, status: "failed", items: [] },
-            }))
-          }
-        )
+        source
+          .search(text, controller.signal)
+          .then(
+            async (items) => {
+              await waitOutMinimum(shownAt, controller.signal)
+              return items
+            },
+            async (error) => {
+              await waitOutMinimum(shownAt, controller.signal)
+              throw error
+            }
+          )
+          .then(
+            (items) => {
+              if (controller.signal.aborted) return
+              setResults((current) => ({
+                ...current,
+                [source.id]: { query: text, status: "done", items },
+              }))
+              latestOnResults.current(source, items)
+            },
+            () => {
+              if (controller.signal.aborted) return
+              setResults((current) => ({
+                ...current,
+                [source.id]: { query: text, status: "failed", items: [] },
+              }))
+            }
+          )
       }
     }, SEARCH_DEBOUNCE_MS)
     return () => {

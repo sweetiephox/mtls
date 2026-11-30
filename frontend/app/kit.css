@@ -248,6 +248,9 @@
    * so it resolves where it is used and follows .dark.
    */
   --color-table-tint: color-mix(in srgb, var(--muted) 50%, var(--card));
+  /* The same mix over a popover: a dialog's footer band. Translucent, it showed
+     256px raster tiles a shade apart (a vertical stripe across the footer). */
+  --color-popover-tint: color-mix(in srgb, var(--muted) 50%, var(--popover));
 }
 
 :root {

@@ -8,6 +8,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { num } from "@/lib/format"
 import { offPageCount } from "@/lib/selection"
 import { cn } from "@/lib/utils"
+import { waitOutMinimum } from "@/lib/min-duration"
 
 /**
  * The bulk-action bar (DESIGN.md §7 Tables): "N selected", the
@@ -154,8 +155,16 @@ export function useBulkRunner() {
       if (running.current) return
       running.current = name
       setBusy(name)
+      const started = Date.now()
       try {
-        await action()
+        const result = action()
+        if (result instanceof Promise) {
+          try {
+            await result
+          } finally {
+            await waitOutMinimum(started) // the spinner plays its minimum
+          }
+        }
       } finally {
         running.current = null
         setBusy(null)

@@ -2,12 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
+import { waitOutMinimum } from "@/lib/min-duration"
 import { visibleText } from "@/lib/visible-text"
 
 export type PollState<T> = {
   data: T | undefined
   error: string | null
-  /** A request is in flight and has taken longer than 150ms. */
+  /**
+   * A request is in flight and has taken longer than 150ms. Once shown, it and
+   * the skeleton stay at least 500ms: an earlier answer waits out the rest
+   * (lib/min-duration.ts).
+   */
   loading: boolean
   /** True only until the first answer, so a refresh never flashes the skeleton. */
   initial: boolean
@@ -63,6 +68,7 @@ export function usePoll<T>(
     every = 0,
     key = "",
     delayFirst = false,
+    showing = false,
   }: {
     every?: number
     key?: string
@@ -72,6 +78,12 @@ export function usePoll<T>(
      * once as ever.
      */
     delayFirst?: boolean
+    /**
+     * The caller already shows data for this key (a seed, even an old one being
+     * read again): the first answer replaces it like a refresh, not a skeleton,
+     * so it isn't held back for the skeleton's minimum time.
+     */
+    showing?: boolean
   } = {}
 ): PollState<T> {
   const [snapshot, setSnapshot] = useState<Snapshot<T>>(() => fresh(key))
@@ -81,9 +93,11 @@ export function usePoll<T>(
   const generation = useRef(0)
   const controller = useRef<AbortController | null>(null)
   const latest = useRef(fetcher)
+  const showingNow = useRef(showing)
 
   useEffect(() => {
     latest.current = fetcher
+    showingNow.current = showing
   })
 
   // A new key starts over (adjusting state during render, per the React docs).
@@ -95,6 +109,8 @@ export function usePoll<T>(
   // Failures in a row, and the ticks still to skip before the next try.
   const misses = useRef(0)
   const skip = useRef(0)
+  // Whether this key has had an answer: until then the skeleton is on screen.
+  const answered = useRef(false)
 
   const run = useCallback(async () => {
     const mine = ++generation.current
@@ -106,9 +122,19 @@ export function usePoll<T>(
     const slow = setTimeout(() => {
       if (mine === generation.current) setLoading(true)
     }, 150)
+    // When the loading UI appeared for this request: the skeleton from the
+    // start, the refresh indicator after 150ms (null if it never did).
+    const shownAt = () =>
+      !answered.current && !showingNow.current
+        ? requestedAt
+        : Date.now() - requestedAt >= 150
+          ? requestedAt + 150
+          : null
     try {
       const value = await latest.current(abort.signal)
+      await waitOutMinimum(shownAt(), abort.signal)
       if (mine !== generation.current) return
+      answered.current = true
       misses.current = 0
       skip.current = 0
       setSnapshot({
@@ -121,6 +147,9 @@ export function usePoll<T>(
       })
     } catch (caught) {
       if (mine !== generation.current || abort.signal.aborted) return
+      await waitOutMinimum(shownAt(), abort.signal)
+      if (mine !== generation.current || abort.signal.aborted) return
+      answered.current = true
       misses.current++
       skip.current = Math.min(2 ** (misses.current - 1), 8) - 1
       const message =
@@ -156,11 +185,13 @@ export function usePoll<T>(
       countedKey.current = key
       misses.current = 0
       skip.current = 0
+      answered.current = false
     }
     // Subscribing to an external source: the first fetch belongs here (unless the page
     // was seeded: delayFirst, then the first tick does it).
     if (delayFirst && every > 0 && !started.current) {
       started.current = true
+      answered.current = true // seeded: the page shows data, not a skeleton
     } else {
       started.current = true
       run()

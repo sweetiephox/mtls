@@ -20,6 +20,7 @@ import { CopyButton } from "@/components/kit/copy-button"
 import { ApiError } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { visibleText } from "@/lib/visible-text"
+import { waitOutMinimum } from "@/lib/min-duration"
 
 /**
  * Confirmation for destructive or hard-to-undo actions.
@@ -155,8 +156,18 @@ export function ConfirmDialog({
     }
     setBusy(true)
     setError(null)
+    const started = Date.now()
     try {
-      await onConfirm()
+      const result = onConfirm()
+      // The spinner plays at least its minimum before the dialog closes or
+      // shows the error (lib/min-duration.ts); an instant action has none.
+      if (result instanceof Promise) {
+        try {
+          await result
+        } finally {
+          await waitOutMinimum(started)
+        }
+      }
       onOpenChange(false)
       setTyped("")
     } catch (caught) {

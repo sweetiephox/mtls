@@ -5,6 +5,7 @@ import { RefreshCwIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { useMinDuration } from "@/hooks/use-min-duration"
 
 // A hidden tab doesn't tick; showing it again brings the label up to date.
 function subscribeToSeconds(onChange: () => void) {
@@ -55,6 +56,8 @@ export function Freshness({
   staleAfter?: number
   className?: string
 }) {
+  // The refresh icon spins at least half a second (lib/min-duration.ts).
+  const spinning = useMinDuration(!!loading)
   // The clock as the label needs it: every second for the first minute,
   // then once a minute (once an hour past one), plus the moment it turns
   // stale, so a quiet screen doesn't re-render every second.
@@ -125,7 +128,7 @@ export function Freshness({
         focusableWhenDisabled
         aria-label="Refresh now"
       >
-        <RefreshCwIcon className={cn(loading && "animate-spin")} aria-hidden />
+        <RefreshCwIcon className={cn(spinning && "animate-spin")} aria-hidden />
       </Button>
     </div>
   )
