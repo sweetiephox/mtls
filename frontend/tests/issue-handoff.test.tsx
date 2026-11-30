@@ -3,7 +3,14 @@
  * when it is complete, anything else after a 2xx is "outcome unknown", and
  * the result stays guarded until the operator confirms both are saved.
  */
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  configure,
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock(
@@ -33,6 +40,9 @@ import {
 } from "@/lib/mtls-api"
 
 import { setLocation } from "./next-mocks"
+
+// These render whole kit forms; CI runners are slower than the 1s default wait.
+configure({ asyncUtilTimeout: 5000 })
 
 const CERT = {
   serial: "7dcbc38e04250000",

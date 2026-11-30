@@ -4,7 +4,14 @@
  * was made against.
  */
 import { useState } from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 vi.mock(
@@ -21,6 +28,9 @@ import { UserView } from "@/components/mtls/user-view"
 import { ApiError, api, type UserDetail } from "@/lib/mtls-api"
 
 import { setLocation } from "./next-mocks"
+
+// These render whole kit forms; CI runners are slower than the 1s default wait.
+configure({ asyncUtilTimeout: 5000 })
 
 const LONG = "group-0123456789-abcdefghij-klmnopqrst-uvwxyz-ABCDEFGHIJ-KLMNOPQ"
 
